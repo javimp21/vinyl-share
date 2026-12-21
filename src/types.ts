@@ -11,6 +11,15 @@ export interface TrackResult {
   source: 'itunes' | 'deezer' | 'local' | 'demo';
 }
 
+export interface YoutubeVideoResult {
+  id: string;
+  title: string;
+  channel: string;
+  durationSec?: number;
+  url: string;
+  thumbnailUrl: string;
+}
+
 export type AlbumRecordType = 'album' | 'ep' | 'single';
 
 export interface ArtistResult {

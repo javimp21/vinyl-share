@@ -17,6 +17,13 @@ import {
 import { clearTavilyCache, lookupDiscogsReleaseById, lookupVinylPressing } from './discogs.js';
 import { extractEmbeddedCover, isAllowedRemoteUrl, probeAudioMetadata } from './audio.js';
 import { attachExportWebSocket } from './exporter.js';
+import {
+  checkYoutubeToolchain,
+  downloadYoutubeAudio,
+  parseTimecode,
+  searchYoutubeVideos,
+  YoutubeError,
+} from './youtube.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,6 +61,20 @@ app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'vinyl-share-server' });
+});
+
+app.get('/api/youtube-status', async (_req, res) => {
+  try {
+    const status = await checkYoutubeToolchain();
+    res.json(status);
+  } catch {
+    res.json({
+      available: false,
+      ytdlp: false,
+      ffmpeg: false,
+      error: 'No se pudo comprobar yt-dlp/ffmpeg.',
+    });
+  }
 });
 
 app.get('/api/discogs-status', (_req, res) => {
@@ -316,6 +337,126 @@ app.post(
   },
 );
 
+function parseBodyTimecode(val: unknown): { provided: boolean; value?: number; valid: boolean } {
+  if (val === undefined || val === null) return { provided: false, valid: true };
+  if (typeof val === 'string' && !val.trim()) return { provided: false, valid: true };
+  if (typeof val !== 'string' && typeof val !== 'number') {
+    return { provided: true, valid: false };
+  }
+  const parsed = parseTimecode(val);
+  if (parsed === undefined) return { provided: true, valid: false };
+  return { provided: true, value: parsed, valid: true };
+}
+
+app.get('/api/youtube-search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const limitRaw = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 5;
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(8, limitRaw)) : 5;
+  if (!q) {
+    res.json({ results: [] });
+    return;
+  }
+  try {
+    const results = await searchYoutubeVideos(q, limit);
+    res.json({ results });
+  } catch (err) {
+    if (err instanceof YoutubeError) {
+      const status = err.kind === 'invalid' ? 400 : err.kind === 'toolchain' ? 503 : 502;
+      res.status(status).json({ results: [], error: err.message });
+      return;
+    }
+    console.error('[api/youtube-search]', err);
+    res.status(502).json({ results: [], error: 'No se pudo buscar en YouTube.' });
+  }
+});
+
+app.post('/api/youtube-audio', async (req, res) => {
+  const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+  const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+  const startParsed = parseBodyTimecode(req.body?.startSec);
+  const endParsed = parseBodyTimecode(req.body?.endSec);
+
+  if (!startParsed.valid) {
+    res.status(400).json({ error: 'Inicio de fragmento inválido.' });
+    return;
+  }
+  if (!endParsed.valid) {
+    res.status(400).json({ error: 'Final de fragmento inválido.' });
+    return;
+  }
+  if (
+    startParsed.provided &&
+    endParsed.provided &&
+    startParsed.value !== undefined &&
+    endParsed.value !== undefined &&
+    endParsed.value <= startParsed.value
+  ) {
+    res.status(400).json({ error: 'El final del fragmento debe ser mayor que el inicio.' });
+    return;
+  }
+  if (!rawUrl && !rawQuery) {
+    res.status(400).json({ error: 'Falta la URL o el texto de búsqueda de YouTube.' });
+    return;
+  }
+
+  try {
+    const result = await downloadYoutubeAudio({
+      url: rawUrl || undefined,
+      query: rawQuery || undefined,
+      startSec: startParsed.value,
+      endSec: endParsed.value,
+      cacheDir: CACHE_DIR,
+    });
+
+    const localAudioUrl = `/api/local-audio/${encodeURIComponent(result.filename)}`;
+    const meta = await probeAudioMetadata(result.filePath);
+    const identified = await identifyTrackFromAudio({
+      filename: result.youtubeTitle || result.filename,
+      tags: meta,
+      durationSec: meta.durationSec,
+    });
+
+    const bodyArtist = typeof req.body?.artist === 'string' ? req.body.artist.trim() : '';
+    const bodyTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+
+    let detectedTrack: (Omit<TrackResult, 'source'> & { source: 'itunes' | 'deezer' | 'local' }) | null =
+      identified.track;
+
+    if (!detectedTrack) {
+      const fallbackTitle =
+        bodyTitle || identified.hintTitle || result.youtubeTitle || result.filename;
+      const fallbackArtist = bodyArtist || identified.hintArtist || '';
+      detectedTrack = {
+        id: `local-${createHash('sha1').update(result.filename).digest('hex').slice(0, 16)}`,
+        title: fallbackTitle,
+        artist: fallbackArtist,
+        album: identified.hintAlbum || fallbackTitle,
+        coverUrl: '',
+        previewUrl: localAudioUrl,
+        durationMs: Math.round(meta.durationSec * 1000),
+        source: 'local',
+      };
+    }
+
+    res.json({
+      url: localAudioUrl,
+      filename: result.filename,
+      durationSec: meta.durationSec,
+      youtubeTitle: result.youtubeTitle,
+      youtubeUrl: result.youtubeUrl,
+      detectedTrack,
+    });
+  } catch (err) {
+    if (err instanceof YoutubeError) {
+      const status = err.kind === 'invalid' ? 400 : err.kind === 'toolchain' ? 503 : 502;
+      res.status(status).json({ error: err.message });
+      return;
+    }
+    console.error('[api/youtube-audio]', err);
+    res.status(502).json({ error: 'No se pudo extraer el audio de YouTube.' });
+  }
+});
+
 app.get('/api/local-cover/:filename', (req, res) => {
   const safeName = basename(req.params.filename);
   if (!safeName.startsWith('cover-') || extname(safeName).toLowerCase() !== '.jpg') {
@@ -382,6 +523,7 @@ wss.on('connection', (ws) => {
   attachExportWebSocket(ws, EXPORTS_DIR, CACHE_DIR);
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[vinyl-share] Server listening on http://127.0.0.1:${PORT}`);
+const HOST = process.env.HOST || '127.0.0.1';
+server.listen(PORT, HOST, () => {
+  console.log(`[vinyl-share] Server listening on http://${HOST}:${PORT}`);
 });

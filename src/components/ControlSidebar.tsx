@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
@@ -15,6 +15,7 @@ import {
   User,
   Video,
   X,
+  Youtube,
 } from 'lucide-react';
 import type {
   AlbumResult,
@@ -32,8 +33,10 @@ import type {
   VinylConfig,
   VinylPattern,
   VinylVariant,
+  YoutubeVideoResult,
 } from '../types';
 import { proxiedImageUrl } from '../lib/palette';
+import { AudioMomentSelector } from './AudioMomentSelector';
 
 interface ControlSidebarProps {
   searchQuery: string;
@@ -54,6 +57,16 @@ interface ControlSidebarProps {
   localAudio: { url: string; name: string; durationSec: number } | null;
   onUploadLocalAudio: (file: File) => Promise<{ ok: boolean; error?: string }>;
   onClearLocalAudio: () => void;
+  youtubeStatus: { available: boolean; error?: string };
+  onFetchYoutubeAudio: (opts: {
+    url?: string;
+    query?: string;
+    startSec?: number;
+    endSec?: number;
+    artist?: string;
+    title?: string;
+    keepSelectedTrack?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
   loadingVinylInfo: boolean;
   vinylConfig: VinylConfig;
   detectedVariants: VinylVariant[];
@@ -73,6 +86,11 @@ interface ControlSidebarProps {
   audioStartOffset: number;
   maxAudioStartOffset: number;
   onAudioStartOffsetChange: (sec: number) => void;
+  effectiveAudioDuration: number;
+  totalDuration: number;
+  isPlaying: boolean;
+  onPauseTurntable: () => void;
+  onPreviewOnTurntable: () => void;
   exportProgress: ExportProgress;
   onExport: () => void;
   onCancelExport: () => void;
@@ -98,6 +116,32 @@ function formatOffset(sec: number, showMinutes: boolean): string {
   const rem = s % 60;
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
+
+// Compact duration label: "14s" under a minute, "02:20" from a minute up
+function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  return formatOffset(s, s >= 60);
+}
+
+// Accepts "1:23", "01:02:03" or plain seconds ("83", "83.5"). Empty -> undefined, invalid -> NaN.
+function parseTimeInput(raw: string): number | undefined {
+  const v = raw.trim().replace(',', '.');
+  if (!v) return undefined;
+  if (/^\d+(\.\d+)?$/.test(v)) return Number(v);
+  if (!/^\d+(:\d{1,2}){1,2}(\.\d+)?$/.test(v)) return NaN;
+  return v.split(':').reduce((acc, part) => acc * 60 + Number(part), 0);
+}
+
+function isYoutubeUrl(v: string): boolean {
+  return /^(https?:\/\/)?([a-z0-9-]+\.)?(youtube\.com|youtu\.be|music\.youtube\.com)\//i.test(v.trim());
+}
+
+const DURATION_PRESETS: Array<{ label: string; sec: number }> = [
+  { label: '15s', sec: 15 },
+  { label: '30s', sec: 30 },
+  { label: '1:00', sec: 60 },
+  { label: '2:20', sec: 140 },
+];
 
 function formatTrackDuration(ms?: number): string {
   if (!ms || ms <= 0) return '';
@@ -132,6 +176,8 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
   localAudio,
   onUploadLocalAudio,
   onClearLocalAudio,
+  youtubeStatus,
+  onFetchYoutubeAudio,
   loadingVinylInfo,
   vinylConfig,
   detectedVariants,
@@ -151,12 +197,17 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
   audioStartOffset,
   maxAudioStartOffset,
   onAudioStartOffsetChange,
+  effectiveAudioDuration,
+  totalDuration,
+  isPlaying,
+  onPauseTurntable,
+  onPreviewOnTurntable,
   exportProgress,
   onExport,
   onCancelExport,
 }) => {
   const [discogsUrl, setDiscogsUrl] = useState('');
-  const [searchTab, setSearchTab] = useState<'all' | 'tracks' | 'artists' | 'albums'>('all');
+  const [searchTab, setSearchTab] = useState<'all' | 'tracks' | 'artists' | 'albums' | 'youtube'>('all');
   const [checkingDiscogs, setCheckingDiscogs] = useState(false);
   const [showTokenForm, setShowTokenForm] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
@@ -169,6 +220,172 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
   const [uploadingAudio, setUploadingAudio] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [ytInput, setYtInput] = useState('');
+  const [ytStart, setYtStart] = useState('');
+  const [ytEnd, setYtEnd] = useState('');
+  const [ytLoading, setYtLoading] = useState<string | null>(null);
+  const [ytError, setYtError] = useState<string | null>(null);
+  const [ytLoadedUrl, setYtLoadedUrl] = useState<string | null>(null);
+
+  // YouTube search results for the main search bar ("YouTube" tab)
+  const [ytSearchResults, setYtSearchResults] = useState<YoutubeVideoResult[]>([]);
+  const [ytSearching, setYtSearching] = useState(false);
+  const [ytSearchError, setYtSearchError] = useState<string | null>(null);
+  const ytSearchLastQueryRef = useRef('');
+
+  // Automatic YouTube video matches for the currently selected track
+  const [ytTrackVideos, setYtTrackVideos] = useState<YoutubeVideoResult[]>([]);
+  const [ytTrackLoading, setYtTrackLoading] = useState(false);
+  const [ytTrackError, setYtTrackError] = useState<string | null>(null);
+
+  const maxPlayDuration = Math.max(6, Math.min(600, Math.floor(effectiveAudioDuration)));
+  const showOffsetMinutes = effectiveAudioDuration >= 60;
+
+  // Clear active YouTube marker when local audio is cleared
+  useEffect(() => {
+    if (!localAudio) {
+      setYtLoadedUrl(null);
+    }
+  }, [localAudio]);
+
+  // Auto-search YouTube videos whenever the user selects a track from catalog search
+  useEffect(() => {
+    if (!selectedTrack || selectedTrack.source === 'local' || !youtubeStatus.available) {
+      setYtTrackVideos([]);
+      setYtTrackError(null);
+      setYtTrackLoading(false);
+      return;
+    }
+    const q = `${selectedTrack.artist} - ${selectedTrack.title}`.trim();
+    if (!q) return;
+    const controller = new AbortController();
+    setYtTrackLoading(true);
+    setYtTrackError(null);
+    fetch(`/api/youtube-search?q=${encodeURIComponent(q)}&limit=4`, { signal: controller.signal })
+      .then(async (r) => {
+        const data = (await r.json().catch(() => ({}))) as {
+          results?: YoutubeVideoResult[];
+          error?: string;
+        };
+        if (!r.ok) {
+          throw new Error(data.error || `HTTP ${r.status}`);
+        }
+        setYtTrackVideos(data.results ?? []);
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setYtTrackVideos([]);
+        setYtTrackError(err instanceof Error ? err.message : 'No se pudo buscar en YouTube.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setYtTrackLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [selectedTrack?.id, selectedTrack?.artist, selectedTrack?.title, selectedTrack?.source, youtubeStatus.available]);
+
+  // Search YouTube when user opens the "YouTube" tab in the main search bar
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (searchTab !== 'youtube' || !q || !youtubeStatus.available) {
+      return;
+    }
+    if (ytSearchLastQueryRef.current === q && ytSearchResults.length > 0) {
+      return;
+    }
+    const controller = new AbortController();
+    setYtSearching(true);
+    setYtSearchError(null);
+    fetch(`/api/youtube-search?q=${encodeURIComponent(q)}&limit=6`, { signal: controller.signal })
+      .then(async (r) => {
+        const data = (await r.json().catch(() => ({}))) as {
+          results?: YoutubeVideoResult[];
+          error?: string;
+        };
+        if (!r.ok) {
+          throw new Error(data.error || `HTTP ${r.status}`);
+        }
+        ytSearchLastQueryRef.current = q;
+        setYtSearchResults(data.results ?? []);
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setYtSearchResults([]);
+        setYtSearchError(err instanceof Error ? err.message : 'No se pudo buscar en YouTube.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setYtSearching(false);
+        }
+      });
+    return () => controller.abort();
+  }, [searchTab, searchQuery, youtubeStatus.available, ytSearchResults.length]);
+
+  const runYoutubeFetch = async (
+    kind: string,
+    opts: Parameters<typeof onFetchYoutubeAudio>[0],
+  ) => {
+    setYtLoading(kind);
+    setYtError(null);
+    const res = await onFetchYoutubeAudio(opts);
+    setYtLoading(null);
+    if (!res.ok) {
+      setYtError(res.error || 'No se pudo extraer el audio.');
+      return;
+    }
+    if (opts.url) {
+      setYtLoadedUrl(opts.url);
+    }
+    if (kind === 'form') {
+      setYtInput('');
+      setYtStart('');
+      setYtEnd('');
+    }
+  };
+
+  const handleSelectYoutubeVideo = async (video: YoutubeVideoResult, keepSelectedTrack: boolean) => {
+    if (ytLoading) return;
+    const startSec = parseTimeInput(ytStart);
+    const endSec = parseTimeInput(ytEnd);
+    if ((startSec !== undefined && (Number.isNaN(startSec) || startSec < 0)) || Number.isNaN(endSec ?? 0)) {
+      setYtError('Formato de tiempo no válido. Usa mm:ss o segundos.');
+      return;
+    }
+    if (endSec !== undefined && endSec <= (startSec ?? 0)) {
+      setYtError('El fin debe ser posterior al inicio.');
+      return;
+    }
+    await runYoutubeFetch(`video:${video.id}`, {
+      url: video.url,
+      artist: keepSelectedTrack ? selectedTrack?.artist : undefined,
+      title: keepSelectedTrack ? selectedTrack?.title : undefined,
+      keepSelectedTrack,
+      startSec: startSec && startSec > 0 ? startSec : undefined,
+      endSec,
+    });
+  };
+
+  const handleYoutubeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const value = ytInput.trim();
+    if (!value || ytLoading) return;
+    const startSec = parseTimeInput(ytStart);
+    const endSec = parseTimeInput(ytEnd);
+    if ((startSec !== undefined && (Number.isNaN(startSec) || startSec < 0)) || Number.isNaN(endSec ?? 0)) {
+      setYtError('Formato de tiempo no válido. Usa mm:ss o segundos.');
+      return;
+    }
+    if (endSec !== undefined && endSec <= (startSec ?? 0)) {
+      setYtError('El fin debe ser posterior al inicio.');
+      return;
+    }
+    await runYoutubeFetch('form', {
+      ...(isYoutubeUrl(value) ? { url: value } : { query: value }),
+      startSec: startSec && startSec > 0 ? startSec : undefined,
+      endSec,
+    });
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -493,15 +710,25 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
             {!searching &&
               !searchError &&
               hasSearched &&
+              searchTab !== 'youtube' &&
               results.length === 0 &&
               artists.length === 0 &&
               albums.length === 0 && (
-                <div className="search-empty">
-                  Sin resultados con preview para &ldquo;{searchQuery.trim()}&rdquo;
+                <div className="search-empty" style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
+                  <span>Sin resultados con preview para &ldquo;{searchQuery.trim()}&rdquo;</span>
+                  {youtubeStatus.available && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSearchTab('youtube')}
+                    >
+                      <Youtube size={12} /> Buscar en YouTube
+                    </button>
+                  )}
                 </div>
               )}
 
-            {(results.length > 0 || artists.length > 0 || albums.length > 0) && (
+            {(results.length > 0 || artists.length > 0 || albums.length > 0 || searchTab === 'youtube') && (
               <>
                 <div className="seg-row">
                   {(
@@ -510,7 +737,8 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
                       ['tracks', 'Canciones'],
                       ['artists', 'Artistas'],
                       ['albums', 'Álbumes'],
-                    ] as Array<['all' | 'tracks' | 'artists' | 'albums', string]>
+                      ['youtube', 'YouTube'],
+                    ] as Array<['all' | 'tracks' | 'artists' | 'albums' | 'youtube', string]>
                   ).map(([val, label]) => (
                     <button
                       key={val}
@@ -685,6 +913,73 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
                     <div className="search-empty">Sin álbumes coincidentes.</div>
                   )
                 )}
+
+                {searchTab === 'youtube' && (
+                  <div className="results-list browse-list">
+                    {!youtubeStatus.available ? (
+                      <div className="search-empty">
+                        yt-dlp / ffmpeg no disponibles en el servidor.
+                      </div>
+                    ) : ytSearching ? (
+                      <div className="search-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                        <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> Buscando vídeos en YouTube...
+                      </div>
+                    ) : ytSearchError ? (
+                      <div className="error-msg">{ytSearchError}</div>
+                    ) : ytSearchResults.length > 0 ? (
+                      ytSearchResults.map((v) => {
+                        const isBusy = ytLoading === `video:${v.id}`;
+                        const isActive = ytLoadedUrl === v.url;
+                        return (
+                          <div key={v.id} className={`yt-video-item ${isActive ? 'active' : ''}`}>
+                            <button
+                              type="button"
+                              className="yt-video-pick"
+                              disabled={ytLoading !== null}
+                              onClick={() => void handleSelectYoutubeVideo(v, false)}
+                              title={`Extraer audio de "${v.title}"`}
+                            >
+                              <div className="yt-thumb-wrap">
+                                <img
+                                  className="yt-thumb"
+                                  src={proxiedImageUrl(v.thumbnailUrl)}
+                                  alt={v.title}
+                                  loading="lazy"
+                                />
+                                {v.durationSec ? (
+                                  <span className="yt-dur-badge">
+                                    {formatOffset(v.durationSec, true)}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="track-meta">
+                                <div className="track-title">{v.title}</div>
+                                <div className="track-artist">
+                                  {isBusy ? 'Extrayendo audio...' : v.channel}
+                                </div>
+                              </div>
+                              {isBusy && (
+                                <Loader2 size={13} style={{ animation: 'spin 1s linear infinite', flexShrink: 0 }} />
+                              )}
+                            </button>
+                            <a
+                              className="yt-ext-link"
+                              href={v.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Ver vídeo en YouTube"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <ExternalLink size={12} />
+                            </a>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="search-empty">Sin vídeos encontrados en YouTube.</div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </>
@@ -730,23 +1025,36 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
           onChange={handleFileChange}
         />
         {localAudio ? (
-          <div className="selected-card" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto', padding: '7px 9px' }}>
-            <div className="track-meta">
-              <div className="track-title" style={{ fontSize: 11.5 }}>{localAudio.name}</div>
-              <div className="track-artist">
-                Audio completo · {formatOffset(localAudio.durationSec, true)}
+          <>
+            <div className="selected-card" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto', padding: '7px 9px' }}>
+              <div className="track-meta">
+                <div className="track-title" style={{ fontSize: 11.5 }}>{localAudio.name}</div>
+                <div className="track-artist">
+                  Audio completo · {formatOffset(localAudio.durationSec, true)}
+                </div>
               </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ padding: '4px 6px' }}
+                onClick={onClearLocalAudio}
+                title="Quitar audio local y volver a la preview"
+              >
+                <X size={12} />
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              style={{ padding: '4px 6px' }}
-              onClick={onClearLocalAudio}
-              title="Quitar audio local y volver a la preview"
-            >
-              <X size={12} />
-            </button>
-          </div>
+            <AudioMomentSelector
+              audioUrl={localAudio.url}
+              durationSec={localAudio.durationSec}
+              startOffset={audioStartOffset}
+              maxStartOffset={maxAudioStartOffset}
+              playDuration={playDuration}
+              isTurntablePlaying={isPlaying}
+              onStartOffsetChange={onAudioStartOffsetChange}
+              onPauseTurntable={onPauseTurntable}
+              onPreviewOnTurntable={onPreviewOnTurntable}
+            />
+          </>
         ) : (
           <button
             type="button"
@@ -760,6 +1068,140 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
           </button>
         )}
         {uploadError && <div className="error-msg">{uploadError}</div>}
+
+        <div className="yt-panel">
+          <div className="yt-panel-header">
+            <span className="yt-panel-title">
+              <Youtube size={13} /> Audio desde YouTube
+            </span>
+            {!youtubeStatus.available && <span className="badge">No disponible</span>}
+          </div>
+
+          {selectedTrack && selectedTrack.source !== 'local' && youtubeStatus.available && (
+            <div className="yt-matches">
+              <div className="yt-matches-header">
+                <span>Vídeos en YouTube para esta canción</span>
+                {ytTrackLoading && (
+                  <Loader2 size={11} style={{ animation: 'spin 1s linear infinite' }} />
+                )}
+              </div>
+              {ytTrackError && <div className="error-msg">{ytTrackError}</div>}
+              {!ytTrackLoading && ytTrackVideos.length > 0 && (
+                <div className="yt-matches-list">
+                  {ytTrackVideos.map((v) => {
+                    const isBusy = ytLoading === `video:${v.id}`;
+                    const isActive = ytLoadedUrl === v.url;
+                    return (
+                      <div key={v.id} className={`yt-video-item compact ${isActive ? 'active' : ''}`}>
+                        <button
+                          type="button"
+                          className="yt-video-pick"
+                          disabled={ytLoading !== null}
+                          onClick={() => void handleSelectYoutubeVideo(v, true)}
+                          title={`Usar audio de "${v.title}"`}
+                        >
+                          <div className="yt-thumb-wrap sm">
+                            <img
+                              className="yt-thumb"
+                              src={proxiedImageUrl(v.thumbnailUrl)}
+                              alt={v.title}
+                              loading="lazy"
+                            />
+                            {v.durationSec ? (
+                              <span className="yt-dur-badge">
+                                {formatOffset(v.durationSec, true)}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="track-meta">
+                            <div className="track-title" style={{ fontSize: 11 }}>{v.title}</div>
+                            <div className="track-artist" style={{ fontSize: 10 }}>
+                              {isBusy ? 'Extrayendo audio...' : v.channel}
+                            </div>
+                          </div>
+                          {isBusy && (
+                            <Loader2 size={12} style={{ animation: 'spin 1s linear infinite', flexShrink: 0 }} />
+                          )}
+                        </button>
+                        <a
+                          className="yt-ext-link"
+                          href={v.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Abrir vídeo en YouTube"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <ExternalLink size={11} />
+                        </a>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          <form className="yt-form" onSubmit={handleYoutubeSubmit}>
+            <input
+              type="text"
+              className="text-input"
+              placeholder="URL de YouTube o búsqueda..."
+              value={ytInput}
+              onChange={(e) => setYtInput(e.target.value)}
+              disabled={!youtubeStatus.available}
+              aria-label="URL de YouTube o búsqueda"
+            />
+            <div className="yt-range-row">
+              <label className="yt-time-field">
+                <span>Inicio</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="text-input"
+                  placeholder="0:00"
+                  value={ytStart}
+                  onChange={(e) => setYtStart(e.target.value)}
+                  disabled={!youtubeStatus.available}
+                />
+              </label>
+              <label className="yt-time-field">
+                <span>Fin</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="text-input"
+                  placeholder="entera"
+                  value={ytEnd}
+                  onChange={(e) => setYtEnd(e.target.value)}
+                  disabled={!youtubeStatus.available}
+                />
+              </label>
+              <button
+                type="submit"
+                className="btn btn-sm yt-submit"
+                disabled={!ytInput.trim() || ytLoading !== null || !youtubeStatus.available}
+              >
+                {ytLoading === 'form' ? (
+                  <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                ) : (
+                  <Download size={12} />
+                )}
+                {ytLoading === 'form' ? 'Extrayendo...' : 'Extraer audio'}
+              </button>
+            </div>
+          </form>
+
+          {ytLoading && (
+            <div className="yt-hint">Descargando y convirtiendo el audio. Puede tardar unos segundos...</div>
+          )}
+          {!youtubeStatus.available && (
+            <div className="yt-hint">
+              {youtubeStatus.error ||
+                'No se detectó yt-dlp / ffmpeg en el servidor. Instálalos para extraer audio de YouTube.'}
+            </div>
+          )}
+          {ytError && <div className="error-msg">{ytError}</div>}
+        </div>
       </div>
 
       {/* 2. Vinyl customization */}
@@ -1203,24 +1645,47 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
         <div className="field-group">
           <span className="field-label">
             <span>Duración de la música</span>
-            <span className="field-value">{playDuration}s</span>
+            <span className="field-value">{formatDuration(Math.min(playDuration, maxPlayDuration))}</span>
           </span>
           <input
             type="range"
-            min={8}
-            max={24}
+            min={6}
+            max={maxPlayDuration}
             step={1}
-            value={playDuration}
+            value={Math.min(playDuration, maxPlayDuration)}
             onChange={(e) => onPlayDurationChange(Number(e.target.value))}
           />
+          <div className="chip-row">
+            {DURATION_PRESETS.filter((p) => p.sec < maxPlayDuration).map((p) => (
+              <button
+                key={p.sec}
+                type="button"
+                className={`quick-chip ${playDuration === p.sec ? 'active' : ''}`}
+                onClick={() => onPlayDurationChange(p.sec)}
+              >
+                {p.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`quick-chip ${playDuration === maxPlayDuration && audioStartOffset === 0 ? 'active' : ''}`}
+              onClick={() => {
+                onPlayDurationChange(maxPlayDuration);
+                onAudioStartOffsetChange(0);
+              }}
+              title={`Usar todo el audio (${formatDuration(maxPlayDuration)})`}
+            >
+              Entera · {formatDuration(maxPlayDuration)}
+            </button>
+          </div>
         </div>
 
         <div className="field-group">
           <span className="field-label">
             <span>Inicio del audio</span>
             <span className="field-value">
-              {formatOffset(audioStartOffset, maxAudioStartOffset >= 60)} / máx{' '}
-              {formatOffset(maxAudioStartOffset, maxAudioStartOffset >= 60)}
+              {formatOffset(audioStartOffset, showOffsetMinutes)} / máx{' '}
+              {formatOffset(maxAudioStartOffset, showOffsetMinutes)}
             </span>
           </span>
           <input
@@ -1230,8 +1695,16 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
             step={1}
             value={Math.min(audioStartOffset, maxAudioStartOffset)}
             onChange={(e) => onAudioStartOffsetChange(Number(e.target.value))}
+            disabled={maxAudioStartOffset <= 0}
           />
         </div>
+
+        {totalDuration > 140 && (
+          <div className="yt-hint">
+            Vídeo de {formatDuration(totalDuration)} (&gt; 2:20): supera el límite estándar de X y el
+            render tardará más.
+          </div>
+        )}
 
         {!isExporting ? (
           <button type="button" className="btn btn-primary" onClick={onExport}>

@@ -4,7 +4,12 @@ import { TurntableStage } from './components/TurntableStage';
 import { ControlSidebar } from './components/ControlSidebar';
 import { LiveAudioController } from './lib/audioPreview';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
-import { computeRigState, getTimelineMarkers } from './lib/timeline';
+import {
+  computeRigState,
+  getTimelineMarkers,
+  MAX_PLAY_DURATION,
+  MIN_PLAY_DURATION,
+} from './lib/timeline';
 import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
 import type {
   AlbumResult,
@@ -62,6 +67,9 @@ export default function App() {
   const [detectedVariants, setDetectedVariants] = useState<VinylVariant[]>([]);
   const [discogsConfigured, setDiscogsConfigured] = useState(false);
   const [tavilyConfigured, setTavilyConfigured] = useState(false);
+  const [youtubeStatus, setYoutubeStatus] = useState<{ available: boolean; error?: string }>({
+    available: true,
+  });
 
   const [sceneConfig, setSceneConfig] = useState<SceneConfig>({
     handStyle: 'natural',
@@ -125,6 +133,17 @@ export default function App() {
     }
   }, [audioStartOffset, maxAudioStartOffset]);
 
+  // Keep the music duration within the loaded audio (e.g. full song -> 29.5s preview)
+  useEffect(() => {
+    const maxPlay = Math.max(
+      MIN_PLAY_DURATION,
+      Math.min(MAX_PLAY_DURATION, Math.floor(effectiveAudioDuration)),
+    );
+    if (playDuration > maxPlay) {
+      setPlayDuration(maxPlay);
+    }
+  }, [effectiveAudioDuration, playDuration]);
+
   // Check if local Discogs and Tavily tokens are already configured on backend
   useEffect(() => {
     void fetch('/api/discogs-status')
@@ -139,6 +158,16 @@ export default function App() {
         if (d) setTavilyConfigured(Boolean(d.configured));
       })
       .catch(() => {});
+    void fetch('/api/youtube-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { available?: boolean; error?: string } | null) => {
+        if (!d) {
+          setYoutubeStatus({ available: false });
+          return;
+        }
+        setYoutubeStatus({ available: Boolean(d.available), error: d.error });
+      })
+      .catch(() => setYoutubeStatus({ available: false }));
   }, []);
 
   // Initialize live Web Audio controller once
@@ -457,6 +486,94 @@ export default function App() {
     }
   }, [applySuggestion]);
 
+  const applyDetectedTrack = async (detected: TrackResult) => {
+    setSelectedTrack(detected);
+    setDetectedVariants([]);
+    setExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
+    const seed = Math.abs(
+      detected.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
+    );
+    if (detected.coverUrl) {
+      const palette = await extractCoverPalette(detected.coverUrl, seed);
+      lastPaletteRef.current = palette;
+      setVinylConfig(buildVinylFromPalette(palette, seed));
+    }
+    timeRef.current = 0;
+    setDisplayTime(0);
+    setIsPlaying(true);
+    if (detected.artist) {
+      void runVinylLookup(detected, seed);
+    }
+  };
+
+  const handleFetchYoutubeAudio = async (opts: {
+    url?: string;
+    query?: string;
+    startSec?: number;
+    endSec?: number;
+    artist?: string;
+    title?: string;
+    keepSelectedTrack?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/youtube-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: opts.url,
+          query: opts.query,
+          startSec: opts.startSec,
+          endSec: opts.endSec,
+          artist: opts.artist,
+          title: opts.title,
+        }),
+      });
+      let data: {
+        url?: string;
+        filename?: string;
+        durationSec?: number;
+        youtubeTitle?: string;
+        youtubeUrl?: string;
+        detectedTrack?: TrackResult | null;
+        error?: string;
+      } = {};
+      try {
+        data = await res.json();
+      } catch {
+        // Non-JSON error body
+      }
+      if (!res.ok || !data.url) {
+        return { ok: false, error: data.error || 'No se pudo extraer el audio de YouTube.' };
+      }
+
+      const durationSec = data.durationSec && data.durationSec > 1 ? data.durationSec : 180;
+      const isFragment = opts.startSec !== undefined || opts.endSec !== undefined;
+      setLocalAudio({
+        url: data.url,
+        name: data.youtubeTitle ? `YouTube · ${data.youtubeTitle}` : data.filename || 'Audio de YouTube',
+        durationSec,
+      });
+      setAudioStartOffset(0);
+      if (isFragment && durationSec <= 140) {
+        setPlayDuration(
+          Math.max(MIN_PLAY_DURATION, Math.min(Math.floor(durationSec), MAX_PLAY_DURATION)),
+        );
+      }
+      audioRef.current?.resetTriggers();
+
+      if (!opts.keepSelectedTrack && data.detectedTrack) {
+        await applyDetectedTrack(data.detectedTrack);
+      } else {
+        timeRef.current = 0;
+        setDisplayTime(0);
+        setIsPlaying(true);
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Error de red extrayendo el audio de YouTube.' };
+    }
+  };
+
   const handleUploadLocalAudio = async (file: File): Promise<{ ok: boolean; error?: string }> => {
     try {
       const res = await fetch('/api/upload-audio', {
@@ -484,25 +601,8 @@ export default function App() {
       setAudioStartOffset(0);
       audioRef.current?.resetTriggers();
 
-      const detected = data.detectedTrack;
-      if (detected) {
-        setSelectedTrack(detected);
-        setDetectedVariants([]);
-        setExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
-        const seed = Math.abs(
-          detected.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-        );
-        if (detected.coverUrl) {
-          const palette = await extractCoverPalette(detected.coverUrl, seed);
-          lastPaletteRef.current = palette;
-          setVinylConfig(buildVinylFromPalette(palette, seed));
-        }
-        timeRef.current = 0;
-        setDisplayTime(0);
-        setIsPlaying(true);
-        if (detected.artist) {
-          void runVinylLookup(detected, seed);
-        }
+      if (data.detectedTrack) {
+        await applyDetectedTrack(data.detectedTrack);
       }
       return { ok: true };
     } catch {
@@ -821,6 +921,8 @@ export default function App() {
         localAudio={localAudio}
         onUploadLocalAudio={handleUploadLocalAudio}
         onClearLocalAudio={handleClearLocalAudio}
+        youtubeStatus={youtubeStatus}
+        onFetchYoutubeAudio={handleFetchYoutubeAudio}
         loadingVinylInfo={loadingVinylInfo}
         vinylConfig={vinylConfig}
         detectedVariants={detectedVariants}
@@ -846,6 +948,16 @@ export default function App() {
         audioStartOffset={audioStartOffset}
         maxAudioStartOffset={maxAudioStartOffset}
         onAudioStartOffsetChange={setAudioStartOffset}
+        effectiveAudioDuration={effectiveAudioDuration}
+        totalDuration={markers.totalDuration}
+        isPlaying={isPlaying}
+        onPauseTurntable={() => setIsPlaying(false)}
+        onPreviewOnTurntable={() => {
+          timeRef.current = markers.needleDropTime;
+          setDisplayTime(markers.needleDropTime);
+          audioRef.current?.resetTriggers();
+          setIsPlaying(true);
+        }}
         exportProgress={exportProgress}
         onExport={handleExport}
         onCancelExport={handleCancelExport}
