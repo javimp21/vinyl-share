@@ -43,6 +43,10 @@ export class LiveAudioController {
     }
   }
 
+  public unlock() {
+    this.ensureContext();
+  }
+
   public loadTrack(previewUrl: string) {
     if (previewUrl === this.currentUrl) return;
     this.currentUrl = previewUrl;
@@ -50,14 +54,18 @@ export class LiveAudioController {
     this.stopMusic();
 
     if (!previewUrl) return;
-    const proxied = previewUrl.startsWith('/') || previewUrl.startsWith('data:')
-      ? previewUrl
-      : `/api/audio?url=${encodeURIComponent(previewUrl)}`;
+    const proxied =
+      previewUrl.startsWith('/') ||
+      previewUrl.startsWith('data:') ||
+      previewUrl.startsWith('blob:')
+        ? previewUrl
+        : `/api/audio?url=${encodeURIComponent(previewUrl)}`;
 
     const el = new Audio(proxied);
     el.crossOrigin = 'anonymous';
     el.preload = 'auto';
     el.volume = 1;
+    el.setAttribute('playsinline', '');
     el.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(el.duration) && el.duration > 1) {
         this.audioDuration = el.duration;

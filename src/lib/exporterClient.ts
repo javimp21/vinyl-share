@@ -1,9 +1,18 @@
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import type { AspectPreset, ExportProgress, TrackResult } from '../types';
+import { renderMixedStereoAudio } from './audioExportMix';
 import { getTimelineMarkers } from './timeline';
 
 export interface StageCaptureController {
   beginExport: (width: number, height: number) => Promise<void>;
-  renderFrameToJpeg: (timeSec: number, caption?: { title: string; artist: string } | null) => Promise<Blob>;
+  renderFrameToCanvas: (
+    timeSec: number,
+    caption?: { title: string; artist: string } | null,
+  ) => HTMLCanvasElement;
+  renderFrameToJpeg: (
+    timeSec: number,
+    caption?: { title: string; artist: string } | null,
+  ) => Promise<Blob>;
   endExport: () => void;
 }
 
@@ -16,11 +25,294 @@ export interface RunExportOptions {
   audioStartOffset: number;
   showCaption: boolean;
   fps?: number;
+  useLocalFfmpegFallback?: boolean;
   onProgress: (p: ExportProgress) => void;
   abortSignal?: AbortSignal;
 }
 
-export async function runDeterministicMp4Export(opts: RunExportOptions): Promise<void> {
+function makeExportFilename(track: TrackResult | null): string {
+  const base = track ? `${track.artist}-${track.title}` : 'vinyl-share';
+  const slug = base
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${slug || 'vinyl-share'}.mp4`;
+}
+
+function hasFullWebCodecs(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof VideoEncoder !== 'undefined' &&
+    typeof AudioEncoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined' &&
+    typeof AudioData !== 'undefined'
+  );
+}
+
+async function pickSupportedVideoConfig(
+  width: number,
+  height: number,
+  fps: number,
+): Promise<VideoEncoderConfig | null> {
+  const codecs = [
+    'avc1.640028',
+    'avc1.4d0028',
+    'avc1.420028',
+    'avc1.64002a',
+    'avc1.4d002a',
+  ];
+  const hwPrefs: HardwareAcceleration[] = ['prefer-hardware', 'no-preference'];
+
+  for (const codec of codecs) {
+    for (const hardwareAcceleration of hwPrefs) {
+      const cfg: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate: 5_500_000,
+        framerate: fps,
+        hardwareAcceleration,
+        avc: { format: 'avc' },
+      };
+      try {
+        const res = await VideoEncoder.isConfigSupported(cfg);
+        if (res.supported) return res.config ?? cfg;
+      } catch {
+        // try next codec
+      }
+    }
+  }
+  return null;
+}
+
+async function pickSupportedAudioConfig(sampleRate: number): Promise<AudioEncoderConfig | null> {
+  const bitrates = [192_000, 128_000];
+  for (const bitrate of bitrates) {
+    const cfg: AudioEncoderConfig = {
+      codec: 'mp4a.40.2',
+      sampleRate,
+      numberOfChannels: 2,
+      bitrate,
+    };
+    try {
+      const res = await AudioEncoder.isConfigSupported(cfg);
+      if (res.supported) return res.config ?? cfg;
+    } catch {
+      // try lower bitrate
+    }
+  }
+  return null;
+}
+
+async function waitQueueBelow(
+  getSize: () => number,
+  maxSize: number,
+  abortSignal?: AbortSignal,
+): Promise<void> {
+  while (getSize() > maxSize) {
+    if (abortSignal?.aborted) {
+      throw new Error('Exportación cancelada.');
+    }
+    await new Promise((r) => window.setTimeout(r, 4));
+  }
+}
+
+async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> {
+  const fps = opts.fps ?? 30;
+  const width = 1080;
+  const height = opts.aspect === 'portrait' ? 1350 : 1080;
+  const sampleRate = 44100;
+  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
+  const totalFrames = Math.ceil(markers.totalDuration * fps);
+  const filename = makeExportFilename(opts.track);
+
+  opts.onProgress({
+    status: 'preparing',
+    message: 'Preparando codificador H.264 + AAC...',
+    frame: 0,
+    totalFrames,
+  });
+
+  const videoConfig = await pickSupportedVideoConfig(width, height, fps);
+  const audioConfig = await pickSupportedAudioConfig(sampleRate);
+  if (!videoConfig || !audioConfig) {
+    throw new Error(
+      'Tu navegador no pudo inicializar H.264/AAC con WebCodecs. Prueba en Safari (iOS 26+) o Chrome actualizado.',
+    );
+  }
+
+  let encoderError: Error | null = null;
+  let videoEncoder: VideoEncoder | null = null;
+  let audioEncoder: AudioEncoder | null = null;
+  let beganExport = false;
+
+  try {
+    opts.onProgress({
+      status: 'preparing',
+      message: 'Preparando audio y foley...',
+      frame: 0,
+      totalFrames,
+    });
+
+    const mixedAudio = await renderMixedStereoAudio({
+      audioUrl: opts.audioUrlOverride ?? opts.track?.previewUrl ?? null,
+      audioStartOffset: opts.audioStartOffset,
+      playDuration: opts.playDuration,
+      buttonPressTime: markers.buttonPressTime,
+      needleDropTime: markers.needleDropTime,
+      needleLiftTime: markers.needleLiftTime,
+      totalDuration: markers.totalDuration,
+      sampleRate,
+    });
+
+    if (opts.abortSignal?.aborted) {
+      throw new Error('Exportación cancelada.');
+    }
+
+    const target = new ArrayBufferTarget();
+    const muxer = new Muxer({
+      target,
+      video: { codec: 'avc', width, height },
+      audio: { codec: 'aac', numberOfChannels: 2, sampleRate },
+      fastStart: 'in-memory',
+      firstTimestampBehavior: 'offset',
+    });
+
+    videoEncoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        muxer.addVideoChunk(chunk, meta);
+      },
+      error: (err) => {
+        encoderError = err instanceof Error ? err : new Error(String(err));
+      },
+    });
+    videoEncoder.configure(videoConfig);
+
+    audioEncoder = new AudioEncoder({
+      output: (chunk, meta) => {
+        muxer.addAudioChunk(chunk, meta);
+      },
+      error: (err) => {
+        encoderError = err instanceof Error ? err : new Error(String(err));
+      },
+    });
+    audioEncoder.configure(audioConfig);
+
+    await opts.controller.beginExport(width, height);
+    beganExport = true;
+
+    const caption =
+      opts.showCaption && opts.track
+        ? { title: opts.track.title, artist: opts.track.artist }
+        : null;
+
+    const frameDurationUs = Math.round(1_000_000 / fps);
+    for (let i = 0; i < totalFrames; i++) {
+      if (opts.abortSignal?.aborted) {
+        throw new Error('Exportación cancelada.');
+      }
+      if (encoderError) throw encoderError;
+
+      const timeSec = i / fps;
+      const canvas = opts.controller.renderFrameToCanvas(timeSec, caption);
+      const frame = new VideoFrame(canvas, {
+        timestamp: i * frameDurationUs,
+        duration: frameDurationUs,
+      });
+      videoEncoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+      frame.close();
+
+      await waitQueueBelow(() => videoEncoder!.encodeQueueSize, 4, opts.abortSignal);
+
+      if (i % 3 === 0 || i === totalFrames - 1) {
+        opts.onProgress({
+          status: 'rendering',
+          message: `Renderizando frame ${i + 1} / ${totalFrames}`,
+          frame: i + 1,
+          totalFrames,
+        });
+        await new Promise((r) => window.setTimeout(r, 0));
+      }
+    }
+
+    opts.onProgress({
+      status: 'encoding',
+      message: 'Empaquetando MP4 H.264 + AAC...',
+      frame: totalFrames,
+      totalFrames,
+    });
+
+    const totalSamples = mixedAudio.left.length;
+    const chunkFrames = 1024;
+    for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
+      if (opts.abortSignal?.aborted) {
+        throw new Error('Exportación cancelada.');
+      }
+      if (encoderError) throw encoderError;
+
+      const n = Math.min(chunkFrames, totalSamples - offset);
+      const planar = new Float32Array(n * 2);
+      planar.set(mixedAudio.left.subarray(offset, offset + n), 0);
+      planar.set(mixedAudio.right.subarray(offset, offset + n), n);
+
+      const audioData = new AudioData({
+        format: 'f32-planar',
+        sampleRate,
+        numberOfFrames: n,
+        numberOfChannels: 2,
+        timestamp: Math.round((offset / sampleRate) * 1_000_000),
+        data: planar,
+      });
+      audioEncoder.encode(audioData);
+      audioData.close();
+
+      await waitQueueBelow(() => audioEncoder!.encodeQueueSize, 8, opts.abortSignal);
+    }
+
+    await videoEncoder.flush();
+    await audioEncoder.flush();
+    if (encoderError) throw encoderError;
+
+    muxer.finalize();
+
+    const blob = new Blob([target.buffer], { type: 'video/mp4' });
+    const url = URL.createObjectURL(blob);
+
+    opts.onProgress({
+      status: 'done',
+      message: 'MP4 listo para guardar o compartir en X',
+      frame: totalFrames,
+      totalFrames,
+      url,
+      blob,
+      filename,
+      sizeBytes: blob.size,
+    });
+  } finally {
+    if (beganExport) {
+      opts.controller.endExport();
+    }
+    if (videoEncoder && videoEncoder.state !== 'closed') {
+      try {
+        videoEncoder.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (audioEncoder && audioEncoder.state !== 'closed') {
+      try {
+        audioEncoder.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
   const fps = opts.fps ?? 30;
   const width = 1080;
   const height = opts.aspect === 'portrait' ? 1350 : 1080;
@@ -65,10 +357,7 @@ export async function runDeterministicMp4Export(opts: RunExportOptions): Promise
         frame: 0,
         totalFrames,
       });
-    } else if (msg.type === 'ready') {
-      pendingAckResolver?.();
-      pendingAckResolver = null;
-    } else if (msg.type === 'ack') {
+    } else if (msg.type === 'ready' || msg.type === 'ack') {
       pendingAckResolver?.();
       pendingAckResolver = null;
     } else if (msg.type === 'done') {
@@ -175,6 +464,33 @@ export async function runDeterministicMp4Export(opts: RunExportOptions): Promise
       filename: result.filename,
       sizeBytes: result.sizeBytes,
     });
+  } finally {
+    opts.controller.endExport();
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function runDeterministicMp4Export(opts: RunExportOptions): Promise<void> {
+  const fps = opts.fps ?? 30;
+  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
+  const totalFrames = Math.ceil(markers.totalDuration * fps);
+
+  try {
+    if (hasFullWebCodecs()) {
+      await runBrowserWebCodecsExport(opts);
+      return;
+    }
+    if (opts.useLocalFfmpegFallback) {
+      await runLocalFfmpegWsExport(opts);
+      return;
+    }
+    throw new Error(
+      'Tu navegador no soporta exportación MP4 local (WebCodecs). Usa Safari en iOS 26+ o Chrome actualizado.',
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Fallo al exportar vídeo.';
     opts.onProgress({
@@ -183,12 +499,5 @@ export async function runDeterministicMp4Export(opts: RunExportOptions): Promise
       frame: 0,
       totalFrames,
     });
-  } finally {
-    opts.controller.endExport();
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
   }
 }

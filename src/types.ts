@@ -184,6 +184,7 @@ export interface ExportProgress {
   frame: number;
   totalFrames: number;
   url?: string;
+  blob?: Blob;
   filename?: string;
   sizeBytes?: number;
 }

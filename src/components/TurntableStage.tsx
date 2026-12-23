@@ -21,6 +21,10 @@ interface TurntableStageProps {
 
 interface InnerSceneHandle {
   beginExport: (width: number, height: number) => Promise<void>;
+  renderFrameToCanvas: (
+    timeSec: number,
+    caption?: { title: string; artist: string } | null,
+  ) => HTMLCanvasElement;
   renderFrameToJpeg: (
     timeSec: number,
     caption?: { title: string; artist: string } | null,
@@ -91,16 +95,16 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         composeCanvasRef.current.height = height;
         await new Promise((r) => requestAnimationFrame(() => r(null)));
       },
-      renderFrameToJpeg: async (timeSec, caption) => {
+      renderFrameToCanvas: (timeSec, caption) => {
         applyRig(timeSec);
         gl.render(scene, camera);
 
         const sourceCanvas = gl.domElement;
-        if (caption) {
-          const cc = composeCanvasRef.current!;
-          const ctx = cc.getContext('2d')!;
-          ctx.drawImage(sourceCanvas, 0, 0, cc.width, cc.height);
+        const cc = composeCanvasRef.current!;
+        const ctx = cc.getContext('2d')!;
+        ctx.drawImage(sourceCanvas, 0, 0, cc.width, cc.height);
 
+        if (caption) {
           // Clean subtle bottom pill caption baked into MP4 when enabled
           const padX = 28;
           const pillY = cc.height - 98;
@@ -129,19 +133,52 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
           ctx.font = '500 16px "Instrument Sans", system-ui, sans-serif';
           ctx.fillText(caption.artist.slice(0, 42), cc.width / 2, pillY + 49);
           ctx.restore();
+        }
 
-          return new Promise<Blob>((resolve, reject) => {
-            cc.toBlob(
-              (b) => (b ? resolve(b) : reject(new Error('toBlob returned null'))),
-              'image/jpeg',
-              0.94,
-            );
-          });
+        return cc;
+      },
+      renderFrameToJpeg: async (timeSec, caption) => {
+        applyRig(timeSec);
+        gl.render(scene, camera);
+
+        const sourceCanvas = gl.domElement;
+        const cc = composeCanvasRef.current!;
+        const ctx = cc.getContext('2d')!;
+        ctx.drawImage(sourceCanvas, 0, 0, cc.width, cc.height);
+
+        if (caption) {
+          const padX = 28;
+          const pillY = cc.height - 98;
+          const pillH = 62;
+          ctx.save();
+          ctx.font = '600 22px "Instrument Sans", system-ui, sans-serif';
+          const titleW = ctx.measureText(caption.title).width;
+          ctx.font = '500 18px "Instrument Sans", system-ui, sans-serif';
+          const artistW = ctx.measureText(caption.artist).width;
+          const pillW = Math.min(cc.width - 72, Math.max(titleW, artistW) + padX * 2 + 18);
+          const pillX = (cc.width - pillW) / 2;
+
+          ctx.fillStyle = 'rgba(12, 13, 16, 0.72)';
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, pillW, pillH, 31);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '600 21px "Instrument Sans", system-ui, sans-serif';
+          ctx.fillText(caption.title.slice(0, 38), cc.width / 2, pillY + 27);
+          ctx.fillStyle = 'rgba(255,255,255,0.72)';
+          ctx.font = '500 16px "Instrument Sans", system-ui, sans-serif';
+          ctx.fillText(caption.artist.slice(0, 42), cc.width / 2, pillY + 49);
+          ctx.restore();
         }
 
         return new Promise<Blob>((resolve, reject) => {
-          sourceCanvas.toBlob(
-            (b) => (b ? resolve(b) : reject(new Error('WebGL canvas toBlob returned null'))),
+          cc.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error('toBlob returned null'))),
             'image/jpeg',
             0.94,
           );
@@ -341,6 +378,7 @@ export const TurntableStage = forwardRef<StageCaptureController, TurntableStageP
 
   useImperativeHandle(ref, () => ({
     beginExport: (w, h) => innerRef.current!.beginExport(w, h),
+    renderFrameToCanvas: (t, caption) => innerRef.current!.renderFrameToCanvas(t, caption),
     renderFrameToJpeg: (t, caption) => innerRef.current!.renderFrameToJpeg(t, caption),
     endExport: () => innerRef.current!.endExport(),
   }));

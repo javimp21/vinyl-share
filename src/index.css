@@ -932,16 +932,59 @@ input[type='range'] {
 
 @media (max-width: 960px) {
   .app-shell {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     height: auto;
+    min-height: 100dvh;
     overflow: visible;
   }
   .stage-column {
-    height: 75vh;
+    height: auto;
+    padding: 12px 14px 14px;
+    gap: 10px;
+  }
+  .canvas-viewport {
+    width: 100%;
+    max-width: 440px;
+    margin: 0 auto;
+  }
+  .canvas-frame {
+    width: 100%;
+    height: auto;
+    max-height: none;
+  }
+  .text-input {
+    font-size: 16px;
+  }
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .marker-row {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .timecode {
+    min-width: auto;
+    font-size: 10.5px;
   }
   .sidebar {
     height: auto;
+    overflow-y: visible;
     border-left: none;
     border-top: 1px solid var(--border);
+    padding: 14px 14px max(28px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-sub {
+    display: none;
+  }
+  .transport-bar {
+    padding: 10px 10px;
+  }
+  .transport-row {
+    gap: 8px;
   }
 }

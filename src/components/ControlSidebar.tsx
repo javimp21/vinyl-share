@@ -10,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Share,
   Sparkles,
   Upload,
   User,
@@ -63,8 +64,10 @@ interface ControlSidebarProps {
   onRestoreCoverPalette: () => void;
   onApplyDiscogsUrl: (url: string) => Promise<void>;
   discogsConfigured: boolean;
+  canEditDiscogsToken: boolean;
   onSaveDiscogsToken: (token: string) => Promise<{ ok: boolean; error?: string }>;
   tavilyConfigured: boolean;
+  canEditTavilyToken: boolean;
   onSaveTavilyToken: (token: string) => Promise<{ ok: boolean; error?: string }>;
   sceneConfig: SceneConfig;
   onSceneConfigChange: (patch: Partial<SceneConfig>) => void;
@@ -141,8 +144,10 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
   onRestoreCoverPalette,
   onApplyDiscogsUrl,
   discogsConfigured,
+  canEditDiscogsToken,
   onSaveDiscogsToken,
   tavilyConfigured,
+  canEditTavilyToken,
   onSaveTavilyToken,
   sceneConfig,
   onSceneConfigChange,
@@ -978,7 +983,7 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
           </button>
         </form>
 
-        {!discogsConfigured && (
+        {!discogsConfigured && canEditDiscogsToken && (
           <>
             <button
               type="button"
@@ -1017,7 +1022,7 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
           </>
         )}
 
-        {!tavilyConfigured && (
+        {!tavilyConfigured && canEditTavilyToken && (
           <>
             <button
               type="button"
@@ -1256,22 +1261,61 @@ export const ControlSidebar: React.FC<ControlSidebarProps> = ({
           <div className="error-msg">{exportProgress.message}</div>
         )}
 
-        {exportProgress.status === 'done' && exportProgress.url && (
-          <div className="export-preview">
-            <video src={exportProgress.url} controls playsInline />
-            <a
-              href={`${exportProgress.url}?download=1`}
-              download={exportProgress.filename || 'vinyl-share.mp4'}
-              className="btn btn-primary"
-              style={{ textDecoration: 'none' }}
-            >
-              <Download size={14} /> Descargar MP4
-              {exportProgress.sizeBytes
-                ? ` (${(exportProgress.sizeBytes / 1024 / 1024).toFixed(1)} MB)`
-                : ''}
-            </a>
-          </div>
-        )}
+        {exportProgress.status === 'done' && exportProgress.url && (() => {
+          const shareFilename = exportProgress.filename || 'vinyl-share.mp4';
+          const shareFile =
+            exportProgress.blob && typeof File !== 'undefined'
+              ? new File([exportProgress.blob], shareFilename, { type: 'video/mp4' })
+              : null;
+          const canShareVideo = Boolean(
+            shareFile &&
+              typeof navigator !== 'undefined' &&
+              typeof navigator.share === 'function' &&
+              typeof navigator.canShare === 'function' &&
+              navigator.canShare({ files: [shareFile] }),
+          );
+          const downloadHref = exportProgress.url.startsWith('blob:')
+            ? exportProgress.url
+            : `${exportProgress.url}?download=1`;
+
+          const handleShareVideo = async () => {
+            if (!shareFile || !navigator.share) return;
+            try {
+              await navigator.share({
+                files: [shareFile],
+                title: shareFilename,
+              });
+            } catch (err) {
+              if (err instanceof Error && err.name === 'AbortError') return;
+            }
+          };
+
+          return (
+            <div className="export-preview">
+              <video src={exportProgress.url} controls playsInline />
+              {canShareVideo && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void handleShareVideo()}
+                >
+                  <Share size={14} /> Guardar / Compartir vídeo
+                </button>
+              )}
+              <a
+                href={downloadHref}
+                download={shareFilename}
+                className={canShareVideo ? 'btn btn-sm' : 'btn btn-primary'}
+                style={{ textDecoration: 'none' }}
+              >
+                <Download size={14} /> Descargar MP4
+                {exportProgress.sizeBytes
+                  ? ` (${(exportProgress.sizeBytes / 1024 / 1024).toFixed(1)} MB)`
+                  : ''}
+              </a>
+            </div>
+          );
+        })()}
       </div>
     </aside>
   );

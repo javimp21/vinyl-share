@@ -3,6 +3,7 @@ import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { TurntableStage } from './components/TurntableStage';
 import { ControlSidebar } from './components/ControlSidebar';
 import { LiveAudioController } from './lib/audioPreview';
+import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
 import { computeRigState, getTimelineMarkers } from './lib/timeline';
 import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
@@ -61,7 +62,10 @@ export default function App() {
   const [vinylConfig, setVinylConfig] = useState<VinylConfig>(INITIAL_VINYL);
   const [detectedVariants, setDetectedVariants] = useState<VinylVariant[]>([]);
   const [discogsConfigured, setDiscogsConfigured] = useState(false);
+  const [canEditDiscogsToken, setCanEditDiscogsToken] = useState(false);
   const [tavilyConfigured, setTavilyConfigured] = useState(false);
+  const [canEditTavilyToken, setCanEditTavilyToken] = useState(false);
+  const [localExportAvailable, setLocalExportAvailable] = useState(false);
 
   const [sceneConfig, setSceneConfig] = useState<SceneConfig>({
     handStyle: 'natural',
@@ -97,6 +101,37 @@ export default function App() {
     new Map(),
   );
   const lastPaletteRef = useRef<CoverPalette | null>(null);
+  const localBlobUrlRef = useRef<string | null>(null);
+  const exportBlobUrlRef = useRef<string | null>(null);
+
+  const revokeLocalBlobUrl = useCallback(() => {
+    if (localBlobUrlRef.current) {
+      URL.revokeObjectURL(localBlobUrlRef.current);
+      localBlobUrlRef.current = null;
+    }
+  }, []);
+
+  const replaceExportProgress = useCallback((next: ExportProgress) => {
+    if (next.url && next.url.startsWith('blob:')) {
+      if (exportBlobUrlRef.current && exportBlobUrlRef.current !== next.url) {
+        URL.revokeObjectURL(exportBlobUrlRef.current);
+      }
+      exportBlobUrlRef.current = next.url;
+    } else if (next.status === 'idle' || next.status === 'preparing' || next.status === 'error') {
+      if (exportBlobUrlRef.current) {
+        URL.revokeObjectURL(exportBlobUrlRef.current);
+        exportBlobUrlRef.current = null;
+      }
+    }
+    setExportProgress(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (localBlobUrlRef.current) URL.revokeObjectURL(localBlobUrlRef.current);
+      if (exportBlobUrlRef.current) URL.revokeObjectURL(exportBlobUrlRef.current);
+    };
+  }, []);
 
   const isExporting =
     exportProgress.status === 'preparing' ||
@@ -125,18 +160,30 @@ export default function App() {
     }
   }, [audioStartOffset, maxAudioStartOffset]);
 
-  // Check if local Discogs and Tavily tokens are already configured on backend
+  // Check backend runtime capabilities & local token flags
   useEffect(() => {
+    void fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { localExport?: boolean } | null) => {
+        if (d) setLocalExportAvailable(Boolean(d.localExport));
+      })
+      .catch(() => {});
     void fetch('/api/discogs-status')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { configured?: boolean } | null) => {
-        if (d) setDiscogsConfigured(Boolean(d.configured));
+      .then((d: { configured?: boolean; editable?: boolean } | null) => {
+        if (d) {
+          setDiscogsConfigured(Boolean(d.configured));
+          setCanEditDiscogsToken(Boolean(d.editable));
+        }
       })
       .catch(() => {});
     void fetch('/api/tavily-status')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { configured?: boolean } | null) => {
-        if (d) setTavilyConfigured(Boolean(d.configured));
+      .then((d: { configured?: boolean; editable?: boolean } | null) => {
+        if (d) {
+          setTavilyConfigured(Boolean(d.configured));
+          setCanEditTavilyToken(Boolean(d.editable));
+        }
       })
       .catch(() => {});
   }, []);
@@ -190,6 +237,7 @@ export default function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (isExporting) return;
+    audioRef.current?.unlock();
     setIsPlaying((prev) => {
       if (prev) return false;
       if (timeRef.current >= markers.totalDuration - 0.15) {
@@ -217,6 +265,7 @@ export default function App() {
   }, [handleTogglePlay, isExporting]);
 
   const handleRestart = () => {
+    audioRef.current?.unlock();
     timeRef.current = 0;
     setDisplayTime(0);
     audioRef.current?.resetTriggers();
@@ -459,58 +508,69 @@ export default function App() {
 
   const handleUploadLocalAudio = async (file: File): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/upload-audio', {
-        method: 'POST',
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(file.name),
-        },
-        body: file,
-      });
-      const data = (await res.json()) as {
-        url?: string;
-        durationSec?: number;
-        detectedTrack?: TrackResult | null;
-        error?: string;
-      };
-      if (!res.ok || !data.url) {
-        return { ok: false, error: data.error || 'No se pudo cargar el archivo de audio.' };
-      }
+      audioRef.current?.unlock();
+      revokeLocalBlobUrl();
+      const blobUrl = URL.createObjectURL(file);
+      localBlobUrlRef.current = blobUrl;
+
+      const [durationSec, tags] = await Promise.all([
+        probeBrowserAudioDuration(blobUrl),
+        readBasicId3Tags(file),
+      ]);
+
       setLocalAudio({
-        url: data.url,
+        url: blobUrl,
         name: file.name,
-        durationSec: data.durationSec && data.durationSec > 1 ? data.durationSec : 180,
+        durationSec: durationSec > 1 ? durationSec : 180,
       });
       setAudioStartOffset(0);
       audioRef.current?.resetTriggers();
 
-      const detected = data.detectedTrack;
-      if (detected) {
-        setSelectedTrack(detected);
-        setDetectedVariants([]);
-        setExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
-        const seed = Math.abs(
-          detected.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-        );
-        if (detected.coverUrl) {
-          const palette = await extractCoverPalette(detected.coverUrl, seed);
-          lastPaletteRef.current = palette;
-          setVinylConfig(buildVinylFromPalette(palette, seed));
+      try {
+        const res = await fetch('/api/identify-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name,
+            durationSec,
+            tags,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { detectedTrack?: TrackResult | null };
+          const detected = data.detectedTrack;
+          if (detected) {
+            setSelectedTrack(detected);
+            setDetectedVariants([]);
+            replaceExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
+            const seed = Math.abs(
+              detected.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
+            );
+            if (detected.coverUrl) {
+              const palette = await extractCoverPalette(detected.coverUrl, seed);
+              lastPaletteRef.current = palette;
+              setVinylConfig(buildVinylFromPalette(palette, seed));
+            }
+            timeRef.current = 0;
+            setDisplayTime(0);
+            setIsPlaying(true);
+            if (detected.artist) {
+              void runVinylLookup(detected, seed);
+            }
+          }
         }
-        timeRef.current = 0;
-        setDisplayTime(0);
-        setIsPlaying(true);
-        if (detected.artist) {
-          void runVinylLookup(detected, seed);
-        }
+      } catch {
+        // Keep local audio loaded even if metadata identification is offline
       }
+
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Error subiendo el audio local.' };
+      return { ok: false, error: 'No se pudo cargar el archivo de audio.' };
     }
   };
 
   const handleClearLocalAudio = () => {
+    revokeLocalBlobUrl();
     setLocalAudio(null);
     setAudioStartOffset(0);
     audioRef.current?.resetTriggers();
@@ -520,12 +580,14 @@ export default function App() {
   };
 
   const handleSelectTrack = async (track: TrackResult) => {
+    audioRef.current?.unlock();
+    revokeLocalBlobUrl();
     setSelectedTrack(track);
     setLocalAudio(null);
     setAudioStartOffset(0);
     setPreviewDuration(29.5);
     setDetectedVariants([]);
-    setExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
+    replaceExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
     const seed = Math.abs(
       track.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
     );
@@ -678,8 +740,9 @@ export default function App() {
       audioStartOffset,
       showCaption: sceneConfig.showCaption,
       fps: 30,
+      useLocalFfmpegFallback: localExportAvailable,
       abortSignal: controller.signal,
-      onProgress: (p) => setExportProgress(p),
+      onProgress: replaceExportProgress,
     });
 
     exportAbortRef.current = null;
@@ -830,8 +893,10 @@ export default function App() {
         onRestoreCoverPalette={handleRestoreCoverPalette}
         onApplyDiscogsUrl={handleApplyDiscogsUrl}
         discogsConfigured={discogsConfigured}
+        canEditDiscogsToken={canEditDiscogsToken}
         onSaveDiscogsToken={handleSaveDiscogsToken}
         tavilyConfigured={tavilyConfigured}
+        canEditTavilyToken={canEditTavilyToken}
         onSaveTavilyToken={handleSaveTavilyToken}
         sceneConfig={sceneConfig}
         onSceneConfigChange={(patch) => setSceneConfig((prev) => ({ ...prev, ...patch }))}
