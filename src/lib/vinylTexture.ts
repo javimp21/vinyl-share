@@ -125,15 +125,18 @@ function paintProceduralVinylAlbedo(canvas: HTMLCanvasElement, cfg: VinylConfig)
     ctx.fillRect(-R, 0, size, R);
     ctx.restore();
   } else if (cfg.pattern === 'marble' || cfg.pattern === 'swirl') {
-    const img = ctx.createImageData(size, size);
+    // Computed at 1024 and scaled up: these patterns are smooth, and 2048 would cost 4x on phones
+    const n0 = Math.min(1024, size);
+    const c0 = n0 / 2;
+    const img = ctx.createImageData(n0, n0);
     const data = img.data;
     const seed = cfg.seed || 77;
     const isSwirl = cfg.pattern === 'swirl';
-    for (let y = 0; y < size; y++) {
-      const dy = (y - cy) / R;
-      for (let x = 0; x < size; x++) {
-        const dx = (x - cx) / R;
-        const idx = (y * size + x) * 4;
+    for (let y = 0; y < n0; y++) {
+      const dy = (y - c0) / c0;
+      for (let x = 0; x < n0; x++) {
+        const dx = (x - c0) / c0;
+        const idx = (y * n0 + x) * 4;
         const r = Math.sqrt(dx * dx + dy * dy);
         let t = 0.5;
         let t2 = 0;
@@ -160,7 +163,12 @@ function paintProceduralVinylAlbedo(canvas: HTMLCanvasElement, cfg: VinylConfig)
         data[idx + 3] = 255;
       }
     }
-    ctx.putImageData(img, 0, 0);
+    const tile = document.createElement('canvas');
+    tile.width = n0;
+    tile.height = n0;
+    tile.getContext('2d')!.putImageData(img, 0, 0);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(tile, 0, 0, size, size);
   } else if (cfg.pattern === 'splatter') {
     ctx.fillStyle = rgbaStr(primary);
     ctx.fillRect(0, 0, size, size);
@@ -207,7 +215,7 @@ function paintProceduralVinylAlbedo(canvas: HTMLCanvasElement, cfg: VinylConfig)
           const dr = outer * (0.72 + rand() * 0.28);
           const dyOff = (rand() - 0.5) * halfBase * 2.8;
           ctx.beginPath();
-          ctx.arc(Math.min(R * 0.99, dr), dyOff, 2 + rand() * 6, 0, Math.PI * 2);
+          ctx.arc(Math.min(R * 0.99, dr), dyOff, (0.004 + rand() * 0.012) * R, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
@@ -219,22 +227,24 @@ function paintProceduralVinylAlbedo(canvas: HTMLCanvasElement, cfg: VinylConfig)
   }
 
   // Subtle concentric groove tone modulation & glossy track separator rings
-  for (let rPx = Math.floor(R * 0.35); rPx < R; rPx += 2) {
+  const px = size / 1024;
+  for (let step = Math.floor(512 * 0.35); step < 512; step += 1) {
+    const rPx = step * px;
     const rNorm = rPx / R;
     const isGap = isInTrackGap(rNorm);
     if (isGap) {
       ctx.strokeStyle = 'rgba(0,0,0,0.22)';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.1 * px;
       ctx.beginPath();
       ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
       ctx.stroke();
     } else {
-      const micro = ((Math.sin(rPx * 1.9) + Math.sin(rPx * 0.47)) * 0.5 + 0.5);
+      const micro = (Math.sin(step * 1.9) + Math.sin(step * 0.47)) * 0.25 + 0.5;
       const isDark = cfg.pattern === 'black';
       ctx.strokeStyle = isDark
         ? `rgba(255,255,255,${0.015 + micro * 0.032})`
         : `rgba(0,0,0,${0.03 + micro * 0.055})`;
-      ctx.lineWidth = 1.1;
+      ctx.lineWidth = 0.6 * px;
       ctx.beginPath();
       ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
       ctx.stroke();
@@ -335,7 +345,7 @@ export function createVinylGrooveBumpAndRoughness(): {
   anisotropyMap: THREE.CanvasTexture;
 } {
   // Bump & Roughness share exact radial groove layout
-  const size = 1024;
+  const size = 2048;
   const bumpCanvas = document.createElement('canvas');
   bumpCanvas.width = size;
   bumpCanvas.height = size;
@@ -352,41 +362,23 @@ export function createVinylGrooveBumpAndRoughness(): {
 
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#6a6a6a'; // satin tactile vinyl base (avoids chrome glare)
+  rCtx.fillStyle = 'rgb(70,70,70)';
   rCtx.fillRect(0, 0, size, size);
 
   for (let rPx = Math.floor(R * 0.35); rPx < R; rPx += 1) {
-    const rNorm = rPx / R;
-    const isGap = isInTrackGap(rNorm);
-    if (isGap) {
-      bCtx.strokeStyle = 'rgb(128,128,128)';
-      bCtx.lineWidth = 1.2;
-      bCtx.beginPath();
-      bCtx.arc(cx, cy, rPx, 0, Math.PI * 2);
-      bCtx.stroke();
-
-      // Track gaps & dead wax slightly smoother than grooved areas, still satin
-      rCtx.strokeStyle = 'rgb(78,78,78)';
-      rCtx.lineWidth = 1.2;
-      rCtx.beginPath();
-      rCtx.arc(cx, cy, rPx, 0, Math.PI * 2);
-      rCtx.stroke();
-    } else {
-      const wave = 0.5 + 0.5 * Math.sin(rPx * 2.15 + Math.sin(rPx * 0.23) * 1.4);
-      const bVal = Math.round(62 + wave * 136);
-      bCtx.strokeStyle = `rgb(${bVal},${bVal},${bVal})`;
-      bCtx.lineWidth = 1.1;
-      bCtx.beginPath();
-      bCtx.arc(cx, cy, rPx, 0, Math.PI * 2);
-      bCtx.stroke();
-
-      // Grooved zones satin-matte (112..152)
-      const rVal = Math.round(112 + wave * 40);
-      rCtx.strokeStyle = `rgb(${rVal},${rVal},${rVal})`;
-      rCtx.lineWidth = 1.1;
-      rCtx.beginPath();
-      rCtx.arc(cx, cy, rPx, 0, Math.PI * 2);
-      rCtx.stroke();
+    const isGap = isInTrackGap(rPx / R);
+    // Music is never even: louder passages cut wider, slightly rougher grooves
+    const loud = 0.5 + 0.5 * Math.sin(rPx * 0.061 + Math.sin(rPx * 0.017) * 2.2);
+    const wave = 0.5 + 0.5 * Math.sin(rPx * 1.57);
+    const b = isGap ? 128 : Math.round(128 + (wave - 0.5) * (70 + loud * 60));
+    const r = isGap ? 64 : Math.round(96 + loud * 34 + wave * 12);
+    bCtx.strokeStyle = `rgb(${b},${b},${b})`;
+    rCtx.strokeStyle = `rgb(${r},${r},${r})`;
+    for (const c of [bCtx, rCtx]) {
+      c.lineWidth = 1.4;
+      c.beginPath();
+      c.arc(cx, cy, rPx, 0, Math.PI * 2);
+      c.stroke();
     }
   }
 
@@ -410,18 +402,18 @@ export function createVinylGrooveBumpAndRoughness(): {
       const idx = (y * aSize + x) * 4;
       aData[idx] = Math.round((tx * 0.5 + 0.5) * 255);
       aData[idx + 1] = Math.round((ty * 0.5 + 0.5) * 255);
-      aData[idx + 2] = 128;
+      aData[idx + 2] = 255;
       aData[idx + 3] = 255;
     }
   }
   aCtx.putImageData(aImg, 0, 0);
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.anisotropy = 4;
+  bumpMap.anisotropy = 16;
   bumpMap.needsUpdate = true;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  roughnessMap.anisotropy = 4;
+  roughnessMap.anisotropy = 16;
   roughnessMap.needsUpdate = true;
 
   const anisotropyMap = new THREE.CanvasTexture(anisoCanvas);
@@ -525,7 +517,7 @@ function paintCenterLabel(
 
   // Spindle hole collar
   ctx.beginPath();
-  ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+  ctx.arc(cx, cy, R * 0.086, 0, Math.PI * 2);
   ctx.fillStyle = '#0e0f12';
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.35)';

@@ -14,6 +14,8 @@ interface ArticulatedHandsProps {
 
 const LEFT_GLB = '/models/hand-left.glb';
 const RIGHT_GLB = '/models/hand-right.glb';
+// Long enough to leave every shot, including the wide desktop view
+const FOREARM_LENGTH = 9;
 const HAND_SCALE = 10.0; // GLB is in meters; scene is 1 unit = 100mm
 
 // Basis rotations orienting palm down (-Y), fingers forward (-Z), wrist back (+Z)
@@ -426,14 +428,14 @@ const SkinnedHandModel: React.FC<SkinnedHandModelProps> = ({ side, style, rigRef
             <torusGeometry args={[0.265, 0.036, 12, 28]} />
           </mesh>
           <mesh
-            position={[0, 0.01, 1.12]}
+            position={[0, 0.01, 0.61 + FOREARM_LENGTH / 2]}
             rotation={[Math.PI / 2, 0, 0]}
             scale={[1.24, 1.0, 0.90]}
             castShadow
             receiveShadow
             material={sleeveMaterial}
           >
-            <cylinderGeometry args={[0.325, 0.275, 1.02, 24]} />
+            <cylinderGeometry args={[0.62, 0.275, FOREARM_LENGTH, 40]} />
           </mesh>
         </group>
       </group>

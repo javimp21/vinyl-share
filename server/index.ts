@@ -21,9 +21,9 @@ import {
   checkYoutubeToolchain,
   downloadYoutubeAudio,
   parseTimecode,
-  searchYoutubeVideos,
   YoutubeError,
 } from './youtube.js';
+import { searchYoutubeVideos } from './youtubeSearch.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,7 +60,7 @@ app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'vinyl-share-server' });
+  res.json({ ok: true, service: 'vinyl-share-server', mode: 'local', localExport: true });
 });
 
 app.get('/api/youtube-status', async (_req, res) => {
@@ -78,7 +78,7 @@ app.get('/api/youtube-status', async (_req, res) => {
 });
 
 app.get('/api/discogs-status', (_req, res) => {
-  res.json({ configured: Boolean(process.env.DISCOGS_TOKEN?.trim()) });
+  res.json({ configured: Boolean(process.env.DISCOGS_TOKEN?.trim()), editable: true });
 });
 
 app.post('/api/discogs-token', async (req, res) => {
@@ -102,7 +102,7 @@ app.post('/api/discogs-token', async (req, res) => {
 });
 
 app.get('/api/tavily-status', (_req, res) => {
-  res.json({ configured: Boolean(process.env.TAVILY_API_KEY?.trim()) });
+  res.json({ configured: Boolean(process.env.TAVILY_API_KEY?.trim()), editable: true });
 });
 
 app.post('/api/tavily-token', async (req, res) => {
@@ -262,7 +262,7 @@ const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.flac', '.ogg', '.a
 
 app.post(
   '/api/upload-audio',
-  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '45mb' }),
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '64mb' }),
   async (req, res) => {
     const body = req.body as Buffer | undefined;
     if (!body || !Buffer.isBuffer(body) || body.length < 128) {
@@ -337,6 +337,64 @@ app.post(
   },
 );
 
+app.post('/api/identify-audio', async (req, res) => {
+  const filename = typeof req.body?.filename === 'string' ? req.body.filename : '';
+  const durationSec =
+    typeof req.body?.durationSec === 'number' && Number.isFinite(req.body.durationSec)
+      ? req.body.durationSec
+      : undefined;
+  const rawTags = req.body?.tags && typeof req.body.tags === 'object' ? req.body.tags : {};
+  const tags = {
+    title: typeof rawTags.title === 'string' ? rawTags.title : undefined,
+    artist: typeof rawTags.artist === 'string' ? rawTags.artist : undefined,
+    album: typeof rawTags.album === 'string' ? rawTags.album : undefined,
+    year:
+      typeof rawTags.year === 'number' && Number.isFinite(rawTags.year)
+        ? rawTags.year
+        : undefined,
+  };
+
+  if (!filename.trim() && !tags.title) {
+    res.json({ detectedTrack: null });
+    return;
+  }
+
+  try {
+    const identified = await identifyTrackFromAudio({ filename, tags, durationSec });
+    const genericNameRe =
+      /^(nota\s*de\s*voz|voice|recording|audio|track|pista|grabacion|grabaci[oó]n|untitled|sin\s*titulo|clip|test|tmp|file)[\s_-]*\d*$/i;
+
+    let detectedTrack: (Omit<TrackResult, 'source'> & { source: 'itunes' | 'deezer' | 'local' }) | null =
+      identified.track;
+
+    if (
+      !detectedTrack &&
+      identified.hintTitle &&
+      (Boolean(tags.title) || Boolean(identified.hintArtist) || !genericNameRe.test(identified.hintTitle))
+    ) {
+      const idHash = createHash('sha1')
+        .update(`${filename}|${identified.hintArtist || ''}|${identified.hintTitle}`)
+        .digest('hex')
+        .slice(0, 12);
+      detectedTrack = {
+        id: `local-${idHash}`,
+        title: identified.hintTitle,
+        artist: identified.hintArtist || '',
+        album: identified.hintAlbum || identified.hintTitle,
+        coverUrl: '',
+        previewUrl: '',
+        releaseYear: tags.year,
+        durationMs: durationSec ? Math.round(durationSec * 1000) : undefined,
+        source: 'local',
+      };
+    }
+
+    res.json({ detectedTrack });
+  } catch {
+    res.json({ detectedTrack: null });
+  }
+});
+
 function parseBodyTimecode(val: unknown): { provided: boolean; value?: number; valid: boolean } {
   if (val === undefined || val === null) return { provided: false, valid: true };
   if (typeof val === 'string' && !val.trim()) return { provided: false, valid: true };
@@ -360,11 +418,6 @@ app.get('/api/youtube-search', async (req, res) => {
     const results = await searchYoutubeVideos(q, limit);
     res.json({ results });
   } catch (err) {
-    if (err instanceof YoutubeError) {
-      const status = err.kind === 'invalid' ? 400 : err.kind === 'toolchain' ? 503 : 502;
-      res.status(status).json({ results: [], error: err.message });
-      return;
-    }
     console.error('[api/youtube-search]', err);
     res.status(502).json({ results: [], error: 'No se pudo buscar en YouTube.' });
   }

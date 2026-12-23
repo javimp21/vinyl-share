@@ -68,10 +68,13 @@ export const ARM_YAW_INNER = solveArmYawForGrooveRadius(0.76);
 // Calmer, readable visual playback spin (~1 rev every 4.25s instead of dizzying 33⅓ real-time)
 export const OMEGA_VISUAL = 1.48;
 
-// Fixed timeline milestone constants
-export const PLACE_END_TIME = 2.55;
-export const BUTTON_PRESS_TIME = 3.85;
-export const NEEDLE_DROP_TIME = 6.05;
+// Clean hero beat before the hands come in (first frame doubles as the video thumbnail)
+export const INTRO_TIME = 0.5;
+
+// Fixed choreography milestones, measured from the end of the intro
+const PLACE_END_TIME = 2.55;
+const BUTTON_PRESS_TIME = 3.85;
+const NEEDLE_DROP_TIME = 6.05;
 export const RETURN_TAIL_DURATION = 3.2;
 export const MIN_PLAY_DURATION = 6;
 export const MAX_PLAY_DURATION = 600;
@@ -88,13 +91,20 @@ function grooveSweepFraction(playDuration: number): number {
   return (minFrac + (maxFrac - minFrac) * shaped) * shortBoost;
 }
 
+// Lights go down as the hands bring the record, then its color floods the room on needle drop.
+// The video starts and ends fully lit: good thumbnail, and the loop has no visible seam.
+const DIM_START = 0.15;
+const DIM_END = 1.35;
+const FLOOD_DELAY = 0.12;
+const FLOOD_DURATION = 2.1;
+
 export function getTimelineMarkers(cfg: TimelineConfig): TimelineMarkers {
   const playDuration = Math.max(MIN_PLAY_DURATION, Math.min(MAX_PLAY_DURATION, cfg.playDuration || 14));
-  const needleLiftTime = NEEDLE_DROP_TIME + playDuration;
+  const needleLiftTime = INTRO_TIME + NEEDLE_DROP_TIME + playDuration;
   return {
-    placeEndTime: PLACE_END_TIME,
-    buttonPressTime: BUTTON_PRESS_TIME,
-    needleDropTime: NEEDLE_DROP_TIME,
+    placeEndTime: INTRO_TIME + PLACE_END_TIME,
+    buttonPressTime: INTRO_TIME + BUTTON_PRESS_TIME,
+    needleDropTime: INTRO_TIME + NEEDLE_DROP_TIME,
     needleLiftTime,
     totalDuration: needleLiftTime + RETURN_TAIL_DURATION,
   };
@@ -131,14 +141,99 @@ function smootherstep(x: number): number {
   return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
-function easeOutCubic(x: number): number {
-  const t = clamp01(x);
-  return 1 - Math.pow(1 - t, 3);
-}
-
 function easeInOutQuad(x: number): number {
   const t = clamp01(x);
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+// --- Camera path -----------------------------------------------------------------------------
+// Each shot is an orbit around a target. Channels are joined with monotone cubic (PCHIP) curves:
+// velocity stays continuous between shots and the camera never overshoots a framing.
+interface Shot {
+  t: number;
+  target: [number, number, number];
+  distance: number;
+  elevation: number; // degrees over the desk
+  azimuth: number; // degrees, positive = camera to the right
+  fov: number;
+}
+
+const HERO: Omit<Shot, 't'> = {
+  target: [-0.02, 1.2, -0.2],
+  distance: 13,
+  elevation: 31,
+  azimuth: 0,
+  fov: 28,
+};
+
+function pchip(xs: number[], ys: number[], x: number): number {
+  const n = xs.length;
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[n - 1]) return ys[n - 1];
+  let i = 0;
+  while (x > xs[i + 1]) i++;
+  const slope = (k: number) => (ys[k + 1] - ys[k]) / (xs[k + 1] - xs[k]);
+  const tangent = (k: number) => {
+    if (k === 0 || k === n - 1) return 0;
+    const a = slope(k - 1);
+    const b = slope(k);
+    if (a * b <= 0) return 0;
+    const h0 = xs[k] - xs[k - 1];
+    const h1 = xs[k + 1] - xs[k];
+    return (3 * (h0 + h1)) / ((2 * h1 + h0) / a + (h1 + 2 * h0) / b);
+  };
+  const h = xs[i + 1] - xs[i];
+  const u = (x - xs[i]) / h;
+  const u2 = u * u;
+  const u3 = u2 * u;
+  return (
+    (2 * u3 - 3 * u2 + 1) * ys[i] +
+    (u3 - 2 * u2 + u) * h * tangent(i) +
+    (3 * u2 - 2 * u3) * ys[i + 1] +
+    (u3 - u2) * h * tangent(i + 1)
+  );
+}
+
+function buildShots(liftTime: number, endTime: number): Shot[] {
+  const stylusX = ARM_PIVOT_POS[0] + ARM_EFFECTIVE_LENGTH * Math.sin(ARM_YAW_LEAD_IN);
+  const stylusZ = ARM_PIVOT_POS[2] + ARM_EFFECTIVE_LENGTH * Math.cos(ARM_YAW_LEAD_IN);
+  const music = liftTime - NEEDLE_DROP_TIME;
+  return [
+    { t: -INTRO_TIME, ...HERO },
+    // Follow the record down onto the platter
+    { t: 2.2, target: [-0.15, 0.8, 0.0], distance: 8.6, elevation: 39, azimuth: -9, fov: 28 },
+    // Finger on START
+    { t: 3.8, target: [1.05, 0.6, 1.02], distance: 5.9, elevation: 37, azimuth: 10, fov: 28 },
+    // Needle landing, seen from over the record
+    { t: 5.7, target: [stylusX - 0.12, 0.78, stylusZ - 0.12], distance: 2.9, elevation: 21, azimuth: -24, fov: 28 },
+    { t: 6.12, target: [stylusX - 0.12, 0.78, stylusZ - 0.12], distance: 2.85, elevation: 21, azimuth: -23, fov: 28 },
+    // The room fills with color while the camera pulls out to the full set
+    { t: NEEDLE_DROP_TIME + Math.min(2.7, music * 0.32), ...HERO, distance: 12.8, elevation: 32, azimuth: 5 },
+    // Over the record, label spinning
+    { t: NEEDLE_DROP_TIME + music * 0.66, target: [-0.22, 0.7, 0.02], distance: 7.7, elevation: 56, azimuth: -12, fov: 28 },
+    { t: liftTime - 0.2, ...HERO, distance: 12.8, elevation: 31.5, azimuth: -4 },
+    // Ends exactly where it starts so the video loops cleanly
+    { t: endTime, ...HERO },
+  ];
+}
+
+function sampleCamera(shots: Shot[], t: number) {
+  const ts = shots.map((s) => s.t);
+  const ch = (pick: (s: Shot) => number) => pchip(ts, shots.map(pick), t);
+  const target: [number, number, number] = [
+    ch((s) => s.target[0]),
+    ch((s) => s.target[1]),
+    ch((s) => s.target[2]),
+  ];
+  const distance = Math.exp(ch((s) => Math.log(s.distance)));
+  const el = (ch((s) => s.elevation) * Math.PI) / 180;
+  const az = (ch((s) => s.azimuth) * Math.PI) / 180;
+  const position: [number, number, number] = [
+    target[0] + distance * Math.cos(el) * Math.sin(az),
+    target[1] + distance * Math.sin(el),
+    target[2] + distance * Math.cos(el) * Math.cos(az),
+  ];
+  return { position, target, fov: ch((s) => s.fov) };
 }
 
 // Analytical angular position for smooth belt-drive ramp-up and coast-down
@@ -184,21 +279,29 @@ export function computeRigState(
   cfg: TimelineConfig,
   cameraMode: CameraMode = 'dynamic',
 ): RigState {
-  const m = getTimelineMarkers(cfg);
-  const t = Math.max(0, Math.min(m.totalDuration, rawTime));
+  const abs = getTimelineMarkers(cfg);
+  const videoTime = Math.max(0, Math.min(abs.totalDuration, rawTime));
+  // From here on everything is measured from the end of the intro
+  const t = videoTime - INTRO_TIME;
+  const m = {
+    needleLiftTime: abs.needleLiftTime - INTRO_TIME,
+    totalDuration: abs.totalDuration - INTRO_TIME,
+  };
 
   // 1. Vinyl placement position & subtle natural tilt while hands carry it
   const restPos: [number, number, number] = [PLATTER_POS[0], VINYL_REST_Y, PLATTER_POS[2]];
-  const enterPos: [number, number, number] = [PLATTER_POS[0] - 0.15, 2.35, 2.95];
+  const enterPos: [number, number, number] = [PLATTER_POS[0] + 0.1, 2.5, 9.2];
   const hoverPos: [number, number, number] = [PLATTER_POS[0], 1.56, PLATTER_POS[2] + 0.04];
 
   let vinylPos: [number, number, number] = [...restPos];
   let vinylTilt: [number, number, number] = [0, 0, 0];
 
   if (t < 1.55) {
-    const k = smootherstep(seg(t, 0.0, 1.55));
+    // Already moving when it enters the shot, then settles over the platter
+    const k = 1 - Math.pow(1 - seg(t, -0.35, 1.55), 2.4);
     vinylPos = lerp3(enterPos, hoverPos, k);
-    vinylTilt = [lerp(0.28, 0.03, k), lerp(-0.08, 0, k), lerp(-0.04, 0, k)];
+    vinylPos[1] += Math.sin(k * Math.PI) * 0.18;
+    vinylTilt = [lerp(0.34, 0.03, k), lerp(-0.08, 0, k), lerp(-0.05, 0, k)];
   } else if (t < PLACE_END_TIME) {
     const k = easeInOutQuad(seg(t, 1.55, PLACE_END_TIME));
     // Gentle drop easing with micro-pause near spindle alignment
@@ -231,7 +334,7 @@ export function computeRigState(
   }
 
   // 4. Automatic tonearm choreography (tracks slowly inward across the groove during playback)
-  const playSpan = m.needleLiftTime - m.needleDropTime;
+  const playSpan = m.needleLiftTime - NEEDLE_DROP_TIME;
   const yawAtLift = lerp(ARM_YAW_LEAD_IN, ARM_YAW_INNER, grooveSweepFraction(playSpan));
   let armYaw = ARM_YAW_REST;
   let armLift = 0;
@@ -288,7 +391,7 @@ export function computeRigState(
   // For right GLB hand pointing (pointAmount=1), index-finger-tip relative to WEB_MID sits near
   // (+0.15, -0.075, -0.895). With gentle wrist pitch (-0.10 rad around X), offset root so fingertip
   // lands dead-center on START_BTN_POS (1.60, 0.584, 1.34) while palm stays safely forward at z=2.23.
-  const leftOff: [number, number, number] = [-3.25, 1.45, -1.15];
+  const leftOff: [number, number, number] = [-9.5, 2.3, 0.4];
   const rightAboveBtn: [number, number, number] = [
     START_BTN_POS[0] - 0.15,
     START_BTN_POS[1] + 0.36,
@@ -299,7 +402,7 @@ export function computeRigState(
     START_BTN_POS[1] + 0.22,
     START_BTN_POS[2] + 0.89,
   ];
-  const rightOff: [number, number, number] = [2.95, 1.35, 3.85];
+  const rightOff: [number, number, number] = [5.2, 2.4, 9.8];
 
   let leftHand: HandPoseState = {
     visible: false,
@@ -329,7 +432,7 @@ export function computeRigState(
       gripAmount: 1.0,
       pointAmount: 0,
       fingerSpread: 0.1,
-      opacity: smoothstep(seg(t, 0.0, 0.22)),
+      opacity: 1,
     };
     rightHand = {
       visible: true,
@@ -338,13 +441,13 @@ export function computeRigState(
       gripAmount: 1.0,
       pointAmount: 0,
       fingerSpread: 0.1,
-      opacity: smoothstep(seg(t, 0.0, 0.22)),
+      opacity: 1,
     };
   } else {
     // Left hand lifts gently upward and slides out upper-left clear of the open dust cover
-    if (t < 3.45) {
+    if (t < 3.8) {
       const rel = smoothstep(seg(t, PLACE_END_TIME, 2.86));
-      const exit = smootherstep(seg(t, 2.75, 3.45));
+      const exit = smootherstep(seg(t, 2.72, 3.8));
       const releasePos: [number, number, number] = [
         restPos[0] + gripR * Math.cos(thetaL) - 0.22 * rel,
         restPos[1] - 0.07 + 0.54 * rel,
@@ -357,7 +460,7 @@ export function computeRigState(
         gripAmount: lerp(1.0, 0.08, rel),
         pointAmount: 0,
         fingerSpread: lerp(0.1, 0.25, rel),
-        opacity: 1 - smoothstep(seg(t, 3.15, 3.45)),
+        opacity: 1,
       };
     }
 
@@ -412,8 +515,8 @@ export function computeRigState(
         fingerSpread: 0.02,
         opacity: 1,
       };
-    } else if (t < 4.95) {
-      const exit = smootherstep(seg(t, 4.16, 4.95));
+    } else if (t < 5.2) {
+      const exit = smootherstep(seg(t, 4.1, 5.2));
       rightHand = {
         visible: true,
         position: lerp3(rightAboveBtn, rightOff, exit),
@@ -421,7 +524,7 @@ export function computeRigState(
         gripAmount: lerp(0.08, 0.18, exit),
         pointAmount: lerp(1.0, 0.12, exit),
         fingerSpread: lerp(0.02, 0.18, exit),
-        opacity: 1 - smoothstep(seg(t, 4.62, 4.95)),
+        opacity: 1,
       };
     }
   }
@@ -435,41 +538,18 @@ export function computeRigState(
   else if (t < m.needleLiftTime) phase = 'playing';
   else if (t < m.totalDuration - 0.15) phase = 'returning';
 
-  // 8. Camera framing (guaranteed to fit 4.00 x 3.30 AT-LP70XBT nicely in 1:1 and 4:5!)
-  const heroPos: [number, number, number] = [0.0, 5.15, 4.15];
-  const heroTarget: [number, number, number] = [0.0, 0.56, 0.02];
-  let cameraPos: [number, number, number] = [...heroPos];
-  let cameraTarget: [number, number, number] = [...heroTarget];
-  let cameraFov = 38;
+  // 8. Camera
+  const camera =
+    cameraMode === 'dynamic'
+      ? sampleCamera(buildShots(m.needleLiftTime, m.totalDuration), t)
+      : sampleCamera([{ t: 0, ...HERO }], 0);
 
-  if (cameraMode === 'dynamic') {
-    const startGlide = smootherstep(seg(t, 3.0, 5.8));
-    const closeFocus = smootherstep(seg(t, NEEDLE_DROP_TIME, NEEDLE_DROP_TIME + 3.8));
-    const returnGlide = smootherstep(seg(t, m.needleLiftTime - 0.5, m.totalDuration));
-
-    const playStartPos: [number, number, number] = [0.85, 4.35, 3.95];
-    const playStartTarget: [number, number, number] = [0.10, 0.58, 0.05];
-
-    const playClosePos: [number, number, number] = [-0.65, 3.55, 3.65];
-    const playCloseTarget: [number, number, number] = [-0.08, 0.65, 0.08];
-
-    cameraPos = lerp3(heroPos, playStartPos, startGlide);
-    cameraTarget = lerp3(heroTarget, playStartTarget, startGlide);
-
-    // Subtle slow cinematic sweep during playback
-    const gentleOrbit = Math.sin(seg(t, NEEDLE_DROP_TIME, m.needleLiftTime) * Math.PI) * 0.45;
-    cameraPos = lerp3(cameraPos, playClosePos, closeFocus * 0.85);
-    cameraTarget = lerp3(cameraTarget, playCloseTarget, closeFocus * 0.85);
-    cameraPos[0] += gentleOrbit * 0.28;
-
-    // Ease back to full hero shot for return-to-rest finale
-    cameraPos = lerp3(cameraPos, heroPos, easeOutCubic(returnGlide));
-    cameraTarget = lerp3(cameraTarget, heroTarget, easeOutCubic(returnGlide));
-    cameraFov = 38 - closeFocus * 2.2 * (1 - returnGlide);
-  }
+  // 9. Room light
+  const floodStart = NEEDLE_DROP_TIME + FLOOD_DELAY;
+  const lit = t < floodStart ? 1 - seg(t, DIM_START, DIM_END) : seg(t, floodStart, floodStart + FLOOD_DURATION);
 
   return {
-    time: t,
+    time: videoTime,
     phase,
     vinylPos,
     vinylTilt,
@@ -483,8 +563,9 @@ export function computeRigState(
     btLedIntensity,
     leftHand,
     rightHand,
-    cameraPos,
-    cameraTarget,
-    cameraFov,
+    lit,
+    cameraPos: camera.position,
+    cameraTarget: camera.target,
+    cameraFov: camera.fov,
   };
 }

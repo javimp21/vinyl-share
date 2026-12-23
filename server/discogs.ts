@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import jpeg from 'jpeg-js';
 
 export type VinylPattern =
   | 'photo'
@@ -303,22 +303,42 @@ async function fetchJsonWithTimeout<T>(
 }
 
 function decodeImageToRgb64(buf: Buffer): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    const proc = spawn(
-      'ffmpeg',
-      ['-v', 'error', '-i', 'pipe:0', '-vf', 'scale=64:64', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
-      { windowsHide: true },
-    );
-    const chunks: Buffer[] = [];
-    proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-    proc.on('error', () => resolve(null));
-    proc.on('close', (code) => {
-      const out = Buffer.concat(chunks);
-      if (code === 0 && out.length >= 64 * 64 * 3) resolve(out);
-      else resolve(null);
-    });
-    proc.stdin.end(buf);
-  });
+  try {
+    const decoded = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true });
+    if (!decoded || decoded.width <= 0 || decoded.height <= 0) {
+      return Promise.resolve(null);
+    }
+    const { width, height, data } = decoded;
+    const out = Buffer.allocUnsafe(64 * 64 * 3);
+    for (let y = 0; y < 64; y++) {
+      const sy0 = Math.floor((y * height) / 64);
+      const sy1 = Math.max(sy0 + 1, Math.floor(((y + 1) * height) / 64));
+      for (let x = 0; x < 64; x++) {
+        const sx0 = Math.floor((x * width) / 64);
+        const sx1 = Math.max(sx0 + 1, Math.floor(((x + 1) * width) / 64));
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        let count = 0;
+        for (let sy = sy0; sy < sy1 && sy < height; sy++) {
+          for (let sx = sx0; sx < sx1 && sx < width; sx++) {
+            const idx = (sy * width + sx) * 4;
+            sr += data[idx];
+            sg += data[idx + 1];
+            sb += data[idx + 2];
+            count++;
+          }
+        }
+        const dst = (y * 64 + x) * 3;
+        out[dst] = count > 0 ? Math.round(sr / count) : 0;
+        out[dst + 1] = count > 0 ? Math.round(sg / count) : 0;
+        out[dst + 2] = count > 0 ? Math.round(sb / count) : 0;
+      }
+    }
+    return Promise.resolve(out);
+  } catch {
+    return Promise.resolve(null);
+  }
 }
 
 interface DiscogsImage {
@@ -662,7 +682,8 @@ function discogsHeaders(): Record<string, string> {
 function buildCleanLabel(vinylFormats: NonNullable<DiscogsRelease['formats']>, isBlackFallback: boolean): string {
   const customTexts = vinylFormats.map((f) => f.text?.trim()).filter((t): t is string => Boolean(t));
   if (customTexts.length > 0) {
-    return cleanPressingNote(customTexts[0]);
+    // Multi-disc editions carry one text per disc ("Yellow", "Violet"): name them all
+    return cleanPressingNote([...new Set(customTexts)].join(' / '));
   }
   if (isBlackFallback) {
     return 'LP Negro estándar';
@@ -672,7 +693,7 @@ function buildCleanLabel(vinylFormats: NonNullable<DiscogsRelease['formats']>, i
   if (interesting.length > 0) {
     return cleanPressingNote(interesting.slice(0, 2).join(', '));
   }
-  return 'LP Negro estándar';
+  return 'LP estándar';
 }
 
 async function fetchSingleDiscogsReleaseVariant(

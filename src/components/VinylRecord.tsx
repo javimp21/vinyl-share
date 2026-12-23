@@ -74,7 +74,7 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
         bevelThickness: 0.004,
         bevelSize: 0.004,
         bevelSegments: 2,
-        curveSegments: 96,
+        curveSegments: 192,
       });
       discGeo.rotateX(-Math.PI / 2);
       discGeo.translate(0, -VINYL_THICKNESS / 2, 0);
@@ -91,7 +91,7 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       discGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 
       // Center label ring geometry (leaves real spindle hole open)
-      const labelGeo = new THREE.RingGeometry(SPINDLE_HOLE_RADIUS, LABEL_RADIUS, 64);
+      const labelGeo = new THREE.RingGeometry(SPINDLE_HOLE_RADIUS, LABEL_RADIUS, 128);
       labelGeo.rotateX(-Math.PI / 2);
       const lPos = labelGeo.attributes.position;
       const lUv = new Float32Array(lPos.count * 2);
@@ -106,12 +106,12 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       return { discGeo, labelGeo };
     }, []);
 
-    // Persistent 1024x1024 vinyl albedo canvas+texture created synchronously on frame 0
+    // Persistent 2048x2048 vinyl albedo canvas+texture created synchronously on frame 0
     const discMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
     const { albedoCanvas, albedoTex } = useMemo(() => {
       const canvas = document.createElement('canvas');
-      canvas.width = 1024;
-      canvas.height = 1024;
+      canvas.width = 2048;
+      canvas.height = 2048;
       drawProceduralVinylAlbedoSync(canvas, {
         pattern: 'black',
         primaryColor: '#191b20',
@@ -123,7 +123,7 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       });
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
+      tex.anisotropy = 16;
       tex.needsUpdate = true;
       return { albedoCanvas: canvas, albedoTex: tex };
     }, []);
@@ -162,19 +162,19 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       config.discCrop?.r,
     ]);
 
-    // Persistent 512x512 center label canvas+texture created synchronously on frame 0
+    // Persistent 1024x1024 center label canvas+texture created synchronously on frame 0
     // so Three.js always compiles the material with #define USE_MAP!
     const labelMatRef = useRef<THREE.MeshStandardMaterial>(null);
     const { labelCanvas, labelTex } = useMemo(() => {
       const canvas = document.createElement('canvas');
-      canvas.width = 512;
-      canvas.height = 512;
+      canvas.width = 1024;
+      canvas.height = 1024;
       drawBlankCenterLabelSync(canvas, {
         centerLabelMode: 'white',
       });
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = 8;
+      tex.anisotropy = 16;
       tex.needsUpdate = true;
       return { labelCanvas: canvas, labelTex: tex };
     }, []);
@@ -217,6 +217,7 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
     ]);
 
     const isTranslucent = config.translucent || config.pattern === 'translucent';
+    const isDarkDisc = config.pattern === 'black';
 
     return (
       <group ref={outerGroupRef} name="vinyl-record">
@@ -227,15 +228,14 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
               ref={discMatRef}
               map={albedoTex}
               bumpMap={grooveMaps.bumpMap}
-              bumpScale={0.008}
+              bumpScale={0.6}
               roughnessMap={grooveMaps.roughnessMap}
-              roughness={0.62}
-              metalness={config.pattern === 'black' ? 0.08 : 0.03}
-              clearcoat={0.22}
-              clearcoatRoughness={0.52}
-              anisotropy={0.38}
+              roughness={0.78}
+              metalness={0}
+              specularIntensity={isDarkDisc ? 1 : 0.7}
+              anisotropy={0.92}
               anisotropyMap={grooveMaps.anisotropyMap}
-              envMapIntensity={0.48}
+              envMapIntensity={isDarkDisc ? 0.85 : 0.6}
               transparent={isTranslucent}
               opacity={isTranslucent ? 0.82 : 1.0}
             />

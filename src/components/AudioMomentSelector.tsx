@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Disc3, Pause, Play } from 'lucide-react';
+import { formatClock } from '../lib/clock';
 
 interface AudioMomentSelectorProps {
   audioUrl: string;
@@ -11,13 +12,6 @@ interface AudioMomentSelectorProps {
   onStartOffsetChange: (sec: number) => void;
   onPauseTurntable: () => void;
   onPreviewOnTurntable: () => void;
-}
-
-function formatMmSs(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
 export const AudioMomentSelector: React.FC<AudioMomentSelectorProps> = ({
@@ -43,7 +37,7 @@ export const AudioMomentSelector: React.FC<AudioMomentSelectorProps> = ({
   // Recreate audition audio element when audioUrl changes
   useEffect(() => {
     const proxied =
-      audioUrl.startsWith('/') || audioUrl.startsWith('data:')
+      audioUrl.startsWith('/') || audioUrl.startsWith('data:') || audioUrl.startsWith('blob:')
         ? audioUrl
         : `/api/audio?url=${encodeURIComponent(audioUrl)}`;
     const el = new Audio(proxied);
@@ -179,13 +173,13 @@ export const AudioMomentSelector: React.FC<AudioMomentSelectorProps> = ({
   const playheadPct = Math.max(0, Math.min(100, (currentTime / safeDur) * 100));
 
   return (
-    <div className="moment-box">
-      <div className="moment-header">
-        <span className="moment-title">Probar momento del audio</span>
-        <span className="moment-range">
-          {formatMmSs(startOffset)} → {formatMmSs(clipEnd)}
-        </span>
-      </div>
+    <div className="field">
+      <span className="field-label">
+        Momento de la canción
+        <output>
+          {formatClock(startOffset)} a {formatClock(clipEnd)}
+        </output>
+      </span>
 
       <div
         ref={trackRef}
@@ -198,6 +192,7 @@ export const AudioMomentSelector: React.FC<AudioMomentSelectorProps> = ({
         aria-valuemin={0}
         aria-valuemax={maxStartOffset}
         aria-valuenow={startOffset}
+        aria-valuetext={formatClock(startOffset)}
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft') {
@@ -208,7 +203,6 @@ export const AudioMomentSelector: React.FC<AudioMomentSelectorProps> = ({
             nudge(5);
           }
         }}
-        title="Haz clic o arrastra para probar cualquier punto de la canción"
       >
         <div
           className="moment-window"
@@ -217,47 +211,33 @@ export const AudioMomentSelector: React.FC<AudioMomentSelectorProps> = ({
         <div className="moment-playhead" style={{ left: `${playheadPct}%` }} />
       </div>
 
-      <div className="moment-scale">
-        <span>00:00</span>
-        <span className="moment-live">{formatMmSs(currentTime)}</span>
-        <span>{formatMmSs(safeDur)}</span>
-      </div>
-
       <div className="moment-controls">
-        <button
-          type="button"
-          className={`btn btn-sm ${auditioning ? 'btn-primary' : ''}`}
-          onClick={toggleAudition}
-          title={auditioning ? 'Pausar escucha rápida' : 'Escuchar este tramo al instante'}
-        >
-          {auditioning ? <Pause size={12} /> : <Play size={12} />}
+        <button type="button" className="btn" onClick={toggleAudition}>
+          {auditioning ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
           {auditioning ? 'Pausar' : 'Escuchar'}
         </button>
-
-        <div className="moment-nudges">
-          {[-15, -5, 5, 15].map((delta) => (
-            <button
-              key={delta}
-              type="button"
-              className="quick-chip moment-nudge-btn"
-              disabled={maxStartOffset <= 0}
-              onClick={() => nudge(delta)}
-            >
-              {delta > 0 ? `+${delta}s` : `${delta}s`}
-            </button>
-          ))}
-        </div>
-
+        {[-5, 5].map((delta) => (
+          <button
+            key={delta}
+            type="button"
+            className="btn btn-quiet"
+            disabled={maxStartOffset <= 0}
+            onClick={() => nudge(delta)}
+          >
+            {delta > 0 ? '+' : '−'}
+            {Math.abs(delta)} s
+          </button>
+        ))}
         <button
           type="button"
-          className="btn btn-sm"
+          className="btn btn-quiet"
           onClick={() => {
             audioRef.current?.pause();
             onPreviewOnTurntable();
           }}
-          title="Saltar directo a la aguja en el vinilo 3D"
+          title="Ir al momento en que cae la aguja"
         >
-          <Disc3 size={12} /> Vinilo
+          <Disc3 size={16} aria-hidden="true" /> En el vinilo
         </button>
       </div>
     </div>

@@ -129,7 +129,7 @@ export interface VinylConfig {
 }
 
 export type HandStyle = 'natural' | 'white-gloves' | 'black-gloves';
-export type EnvironmentStyle = 'desk' | 'studio';
+export type EnvironmentStyle = 'color' | 'desk' | 'studio';
 export type CameraMode = 'dynamic' | 'fixed';
 export type AspectPreset = 'square' | 'portrait';
 export type CenterLabelMode = 'real' | 'cover' | 'black' | 'white';
@@ -141,6 +141,7 @@ export interface SceneConfig {
   cameraMode: CameraMode;
   aspect: AspectPreset;
   showCaption: boolean;
+  showSleeve: boolean;
   centerLabelMode: CenterLabelMode;
 }
 
@@ -182,6 +183,8 @@ export interface RigState {
   btLedIntensity: number;
   leftHand: HandPoseState;
   rightHand: HandPoseState;
+  /** 0 = lights down, 1 = room fully lit with the record color. */
+  lit: number;
   cameraPos: [number, number, number];
   cameraTarget: [number, number, number];
   cameraFov: number;
@@ -193,6 +196,9 @@ export interface ExportProgress {
   frame: number;
   totalFrames: number;
   url?: string;
+  blob?: Blob;
   filename?: string;
   sizeBytes?: number;
+  /** Something to know before sharing the finished video. */
+  note?: string;
 }

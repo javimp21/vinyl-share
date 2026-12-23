@@ -1,9 +1,12 @@
 import type { VinylConfig } from '../types';
+import { pickRoomColors } from './roomTheme';
 
 export interface CoverPalette {
   primary: string;
   secondary: string;
   accent: string;
+  /** Colors that can paint the room, best first */
+  room: string[];
   baseShare: number;
   distinctShare: number;
   baseLum: number;
@@ -86,6 +89,7 @@ const FALLBACK_PALETTE: CoverPalette = {
   primary: '#1b1e23',
   secondary: '#2d333b',
   accent: '#c8cdd4',
+  room: ['#1b1e23'],
   baseShare: 1,
   distinctShare: 0,
   baseLum: 0.12,
@@ -231,6 +235,7 @@ export async function extractCoverPalette(
       primary: rgbToHex(...base.rgb),
       secondary: rgbToHex(...secondaryRgb),
       accent: rgbToHex(...accentRgb),
+      room: pickRoomColors(data),
       baseShare: base.share,
       distinctShare,
       baseLum: base.lum,
