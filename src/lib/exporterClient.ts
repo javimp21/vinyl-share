@@ -5,14 +5,8 @@ import { getTimelineMarkers } from './timeline';
 
 export interface StageCaptureController {
   beginExport: (width: number, height: number) => Promise<void>;
-  renderFrameToCanvas: (
-    timeSec: number,
-    caption?: { title: string; artist: string } | null,
-  ) => HTMLCanvasElement;
-  renderFrameToJpeg: (
-    timeSec: number,
-    caption?: { title: string; artist: string } | null,
-  ) => Promise<Blob>;
+  renderFrameToCanvas: (timeSec: number) => HTMLCanvasElement;
+  renderFrameToJpeg: (timeSec: number) => Promise<Blob>;
   endExport: () => void;
 }
 
@@ -23,7 +17,6 @@ export interface RunExportOptions {
   aspect: AspectPreset;
   playDuration: number;
   audioStartOffset: number;
-  showCaption: boolean;
   fps?: number;
   useLocalFfmpegFallback?: boolean;
   onProgress: (p: ExportProgress) => void;
@@ -204,11 +197,6 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     await opts.controller.beginExport(width, height);
     beganExport = true;
 
-    const caption =
-      opts.showCaption && opts.track
-        ? { title: opts.track.title, artist: opts.track.artist }
-        : null;
-
     const frameDurationUs = Math.round(1_000_000 / fps);
     for (let i = 0; i < totalFrames; i++) {
       if (opts.abortSignal?.aborted) {
@@ -217,7 +205,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
       if (encoderError) throw encoderError;
 
       const timeSec = i / fps;
-      const canvas = opts.controller.renderFrameToCanvas(timeSec, caption);
+      const canvas = opts.controller.renderFrameToCanvas(timeSec);
       const frame = new VideoFrame(canvas, {
         timestamp: i * frameDurationUs,
         duration: frameDurationUs,
@@ -408,18 +396,13 @@ async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
     await readyPromise;
     await opts.controller.beginExport(width, height);
 
-    const caption =
-      opts.showCaption && opts.track
-        ? { title: opts.track.title, artist: opts.track.artist }
-        : null;
-
     for (let i = 0; i < totalFrames; i++) {
       if (opts.abortSignal?.aborted) {
         throw new Error('Exportación cancelada.');
       }
 
       const timeSec = i / fps;
-      const blob = await opts.controller.renderFrameToJpeg(timeSec, caption);
+      const blob = await opts.controller.renderFrameToJpeg(timeSec);
       const buf = await blob.arrayBuffer();
 
       const ackPromise = new Promise<void>((resolve, reject) => {

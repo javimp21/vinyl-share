@@ -57,9 +57,9 @@ function generateFoleyChannels(
   addClick(left, right, sampleRate, opts.buttonPressTime, 0.22, 620, rand);
   addClick(left, right, sampleRate, opts.buttonPressTime + 0.065, 0.08, 420, rand);
 
-  // Gentle soft vinyl placement brush when disc touches felt mat (~2.52s)
+  // Gentle soft vinyl placement brush when disc touches felt mat (1.33s before START)
   if (opts.buttonPressTime > 2.8) {
-    const settleStart = Math.floor(2.52 * sampleRate);
+    const settleStart = Math.floor((opts.buttonPressTime - 1.33) * sampleRate);
     const settleLen = Math.floor(0.11 * sampleRate);
     let lp = 0;
     for (let i = 0; i < settleLen; i++) {

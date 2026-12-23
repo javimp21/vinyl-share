@@ -1,54 +1,183 @@
-import React, { forwardRef, useImperativeHandle, useRef } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Environment, Lightformer } from '@react-three/drei';
+import { Environment, Lightformer, SoftShadows } from '@react-three/drei';
 import * as THREE from 'three';
 import type { SceneConfig, TimelineConfig, TrackResult, VinylConfig } from '../types';
-import { computeRigState } from '../lib/timeline';
+import { computeRigState, PLATTER_POS, VINYL_TOP_Y } from '../lib/timeline';
+import type { RoomTheme } from '../lib/roomTheme';
+import { CAPTION_H, CAPTION_W, drawCaption, loadCaptionFonts } from '../lib/caption';
 import type { StageCaptureController } from '../lib/exporterClient';
 import { ATLP70XBT, type TurntableRigHandle } from './ATLP70XBT';
 import { VinylRecord, type VinylRecordHandle } from './VinylRecord';
 import { ArticulatedHands, type HandsRigHandle } from './ArticulatedHands';
+import { RoomSet, type FloodView, type RoomSetHandle } from './RoomSet';
+
+/** Where the exported video sits inside the full-page canvas, in CSS pixels. */
+export interface FrameRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 interface TurntableStageProps {
   sceneConfig: SceneConfig;
   timelineConfig: TimelineConfig;
   vinylConfig: VinylConfig;
+  theme: RoomTheme;
   track: TrackResult | null;
   timeRef: React.MutableRefObject<number>;
+  frameRef: React.MutableRefObject<FrameRect | null>;
   isPlaying: boolean;
   onTimeTick: (t: number) => void;
 }
 
 interface InnerSceneHandle {
   beginExport: (width: number, height: number) => Promise<void>;
-  renderFrameToCanvas: (
-    timeSec: number,
-    caption?: { title: string; artist: string } | null,
-  ) => HTMLCanvasElement;
-  renderFrameToJpeg: (
-    timeSec: number,
-    caption?: { title: string; artist: string } | null,
-  ) => Promise<Blob>;
+  renderFrameToCanvas: (timeSec: number) => HTMLCanvasElement;
+  renderFrameToJpeg: (timeSec: number) => Promise<Blob>;
   endExport: () => void;
-  applyTimeNow: (timeSec: number) => void;
+}
+
+const CAPTION_DISTANCE = 1;
+const SCRIM_H = 470;
+
+/** Relative luminance of a linear color */
+const lum = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+function createScrimTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(4, 256);
+  for (let y = 0; y < 256; y++) {
+    const k = y / 255;
+    const a = Math.min(1, k * k * (3 - 2 * k) * 1.18);
+    for (let x = 0; x < 4; x++) {
+      const i = (y * 4 + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+      img.data[i + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return new THREE.CanvasTexture(canvas);
+}
+
+/**
+ * Scrim quad that reaches past the frame on the sides and below. The export never sees the extra
+ * part; on the page it keeps the caption gradient from ending in a visible box.
+ */
+function createScrimGeometry(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  const below = 4;
+  const side = 6;
+  g.setAttribute(
+    'position',
+    new THREE.BufferAttribute(
+      new Float32Array([-side, 0.5, 0, side, 0.5, 0, -side, -below, 0, side, -below, 0]),
+      3,
+    ),
+  );
+  // Rows under the frame repeat the last, opaque, row of the texture
+  const v = 0.5 - below;
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 1, 1, 1, 0, v, 1, v]), 2));
+  g.setIndex([0, 2, 1, 2, 3, 1]);
+  return g;
 }
 
 const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
-  ({ sceneConfig, timelineConfig, vinylConfig, track, timeRef, isPlaying, onTimeTick }, ref) => {
+  (
+    { sceneConfig, timelineConfig, vinylConfig, theme, track, timeRef, frameRef, isPlaying, onTimeTick },
+    ref,
+  ) => {
     const turntableRef = useRef<TurntableRigHandle>(null);
     const vinylRef = useRef<VinylRecordHandle>(null);
     const handsRef = useRef<HandsRigHandle>(null);
-    const exportModeRef = useRef(false);
-    const prevCanvasStateRef = useRef<{
-      width: number;
-      height: number;
-      pixelRatio: number;
-      aspect: number;
-    } | null>(null);
+    const roomRef = useRef<RoomSetHandle>(null);
+    const captionRef = useRef<THREE.Mesh>(null);
+    const scrimRef = useRef<THREE.Mesh>(null);
+    const exportSizeRef = useRef<{ width: number; height: number } | null>(null);
+    const prevRef = useRef<{ width: number; height: number; dpr: number } | null>(null);
     const composeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const liveFrameRef = useRef<FrameRect | null>(null);
     const lastReportedRef = useRef(0);
 
-    const { gl, scene, camera, setSize } = useThree();
+    const { gl, scene, setSize, setDpr } = useThree();
+    const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
+
+    // The projection is driven by the export frame, not by the size of the canvas
+    useEffect(() => {
+      (camera as THREE.PerspectiveCamera & { manual?: boolean }).manual = true;
+    }, [camera]);
+
+    const environment = sceneConfig.environment;
+    const captionInfo = useMemo(
+      () =>
+        sceneConfig.showCaption && track ? { title: track.title, artist: track.artist } : null,
+      [sceneConfig.showCaption, track],
+    );
+
+    const overlay = useMemo(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = CAPTION_W;
+      canvas.height = CAPTION_H;
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 8;
+      return { canvas, texture, scrim: createScrimTexture(), scrimGeometry: createScrimGeometry() };
+    }, []);
+
+    useEffect(() => {
+      let alive = true;
+      drawCaption(overlay.canvas, captionInfo);
+      overlay.texture.needsUpdate = true;
+      void loadCaptionFonts().then(() => {
+        if (!alive) return;
+        drawCaption(overlay.canvas, captionInfo);
+        overlay.texture.needsUpdate = true;
+      });
+      return () => {
+        alive = false;
+      };
+    }, [captionInfo, overlay]);
+
+    const tints = useMemo(() => {
+      const colorRoom = environment === 'color';
+      return {
+        inkOff: new THREE.Color(theme.inkOff),
+        inkOn: new THREE.Color(colorRoom ? theme.ink : '#fbfaf7'),
+        scrimOff: new THREE.Color(environment === 'desk' ? '#17140f' : theme.roomOff),
+        scrimOn: new THREE.Color(
+          colorRoom ? theme.room : environment === 'desk' ? '#17140f' : theme.roomOff,
+        ),
+        scrimOpacity: environment === 'desk' ? 0.8 : 0.96,
+      };
+    }, [environment, theme]);
+
+    const scratch = useMemo(
+      () => ({
+        view: { center: new THREE.Vector2(), unit: 0.2, aspect: 1, squash: 0.6 } as FloodView,
+        a: new THREE.Vector3(),
+        b: new THREE.Vector3(),
+        up: new THREE.Vector3(),
+        dir: new THREE.Vector3(),
+        target: new THREE.Vector3(),
+      }),
+      [],
+    );
+
+    const placeOverlay = (mesh: THREE.Mesh | null, heightPx: number, aspect: number) => {
+      if (!mesh) return;
+      const frameH = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * CAPTION_DISTANCE;
+      const frameW = frameH * aspect;
+      const h = (heightPx / CAPTION_W) * frameW;
+      mesh.position.set(0, -frameH / 2 + h / 2, -CAPTION_DISTANCE).applyQuaternion(camera.quaternion);
+      mesh.position.add(camera.position);
+      mesh.quaternion.copy(camera.quaternion);
+      mesh.scale.set(frameW, h, 1);
+    };
 
     const applyRig = (t: number) => {
       const rig = computeRigState(t, timelineConfig, sceneConfig.cameraMode);
@@ -59,147 +188,138 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       vinylRef.current?.setPose(rig.vinylPos, rig.vinylTilt, rig.vinylSpinAngle);
       handsRef.current?.setPoses(rig.leftHand, rig.rightHand);
 
-      camera.position.set(rig.cameraPos[0], rig.cameraPos[1], rig.cameraPos[2]);
-      camera.lookAt(rig.cameraTarget[0], rig.cameraTarget[1], rig.cameraTarget[2]);
-      if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
-        const pCam = camera as THREE.PerspectiveCamera;
-        if (Math.abs(pCam.fov - rig.cameraFov) > 0.01) {
-          pCam.fov = rig.cameraFov;
-          pCam.updateProjectionMatrix();
-        }
+      camera.position.set(...rig.cameraPos);
+      scratch.target.set(...rig.cameraTarget);
+      if (sceneConfig.dustCoverOpen && sceneConfig.showSleeve) {
+        // The open lid pushes the sleeve back: wide shots step back and up to keep it whole
+        const wide = THREE.MathUtils.smoothstep(camera.position.distanceTo(scratch.target), 6, 12);
+        camera.position.lerp(scratch.target, -0.1 * wide);
+        camera.position.y += 0.34 * wide;
+        scratch.target.y += 0.34 * wide;
+      }
+      camera.lookAt(scratch.target);
+      camera.fov = rig.cameraFov;
+
+      // Frame -> canvas window. The page shows more room around the exact crop that gets exported.
+      const canvasW = gl.domElement.clientWidth || 1;
+      const canvasH = gl.domElement.clientHeight || 1;
+      const exporting = exportSizeRef.current;
+      let aspect: number;
+      let viewAspect: number;
+      if (exporting) {
+        aspect = viewAspect = exporting.width / exporting.height;
+        camera.clearViewOffset();
+        camera.aspect = aspect;
+      } else {
+        const f = liveFrameRef.current ?? { x: 0, y: 0, width: canvasW, height: canvasH };
+        aspect = f.width / f.height;
+        viewAspect = canvasW / canvasH;
+        camera.aspect = aspect;
+        camera.setViewOffset(f.width, f.height, -f.x, -f.y, canvasW, canvasH);
+      }
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+
+      const { view, a, b, up, dir } = scratch;
+      a.set(PLATTER_POS[0] + 0.3, VINYL_TOP_Y, PLATTER_POS[2]);
+      up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      b.copy(a).add(up).project(camera);
+      a.project(camera);
+      camera.getWorldDirection(dir);
+      view.center.set(a.x, a.y);
+      view.unit = Math.max(0.02, Math.hypot((b.x - a.x) * viewAspect, b.y - a.y));
+      view.aspect = viewAspect;
+      view.squash = Math.max(0.42, -dir.y);
+      roomRef.current?.setLight(rig.lit, view);
+      const lights = environment === 'desk' ? 1 : THREE.MathUtils.smoothstep(rig.lit, 0, 1);
+      scene.environmentIntensity = 0.45 + 0.55 * lights;
+
+      placeOverlay(captionRef.current, CAPTION_H, aspect);
+      placeOverlay(scrimRef.current, SCRIM_H, aspect);
+      const k = THREE.MathUtils.smoothstep(rig.lit, 0.34, 0.62);
+      const capMat = captionRef.current?.material as THREE.MeshBasicMaterial | undefined;
+      const scrimMat = scrimRef.current?.material as THREE.MeshBasicMaterial | undefined;
+      if (capMat && scrimMat) {
+        scrimMat.color.lerpColors(tints.scrimOff, tints.scrimOn, k);
+        // Swap inks where both read equally well, so the title never fades into its own backdrop
+        const under = lum(scrimMat.color);
+        const lead = Math.log(contrast(under, lum(tints.inkOn)) / contrast(under, lum(tints.inkOff)));
+        capMat.color.lerpColors(tints.inkOff, tints.inkOn, THREE.MathUtils.smoothstep(lead, -0.12, 0.12));
       }
     };
 
+    const renderToCompose = (timeSec: number) => {
+      applyRig(timeSec);
+      gl.render(scene, camera);
+      const cc = composeCanvasRef.current!;
+      cc.getContext('2d')!.drawImage(gl.domElement, 0, 0, cc.width, cc.height);
+      return cc;
+    };
+
     useImperativeHandle(ref, () => ({
-      applyTimeNow: (timeSec: number) => {
-        applyRig(timeSec);
-        gl.render(scene, camera);
-      },
-      beginExport: async (width: number, height: number) => {
-        exportModeRef.current = true;
-        const pCam = camera as THREE.PerspectiveCamera;
-        prevCanvasStateRef.current = {
-          width: gl.domElement.clientWidth || 720,
-          height: gl.domElement.clientHeight || 720,
-          pixelRatio: gl.getPixelRatio(),
-          aspect: pCam.aspect,
-        };
-        gl.setPixelRatio(1);
+      beginExport: async (width, height) => {
+        await loadCaptionFonts();
+        const el = gl.domElement;
+        prevRef.current = { width: el.clientWidth, height: el.clientHeight, dpr: gl.getPixelRatio() };
+        exportSizeRef.current = { width, height };
+        // Supersample on desktop; phones already get MSAA and need the speed
+        setDpr(window.matchMedia('(pointer: coarse)').matches ? 1 : 1.25);
         setSize(width, height, false);
-        pCam.aspect = width / height;
-        pCam.updateProjectionMatrix();
-        if (!composeCanvasRef.current) {
-          composeCanvasRef.current = document.createElement('canvas');
+        // Pin the canvas over the frame so the page shows the video being rendered.
+        // Goes after setSize, which writes its own CSS size
+        const f = frameRef.current;
+        if (f) {
+          Object.assign(el.style, {
+            position: 'absolute',
+            left: `${f.x}px`,
+            top: `${f.y}px`,
+            width: `${f.width}px`,
+            height: `${f.height}px`,
+          });
         }
+        composeCanvasRef.current ??= document.createElement('canvas');
         composeCanvasRef.current.width = width;
         composeCanvasRef.current.height = height;
         await new Promise((r) => requestAnimationFrame(() => r(null)));
       },
-      renderFrameToCanvas: (timeSec, caption) => {
-        applyRig(timeSec);
-        gl.render(scene, camera);
-
-        const sourceCanvas = gl.domElement;
-        const cc = composeCanvasRef.current!;
-        const ctx = cc.getContext('2d')!;
-        ctx.drawImage(sourceCanvas, 0, 0, cc.width, cc.height);
-
-        if (caption) {
-          // Clean subtle bottom pill caption baked into MP4 when enabled
-          const padX = 28;
-          const pillY = cc.height - 98;
-          const pillH = 62;
-          ctx.save();
-          ctx.font = '600 22px "Instrument Sans", system-ui, sans-serif';
-          const titleW = ctx.measureText(caption.title).width;
-          ctx.font = '500 18px "Instrument Sans", system-ui, sans-serif';
-          const artistW = ctx.measureText(caption.artist).width;
-          const pillW = Math.min(cc.width - 72, Math.max(titleW, artistW) + padX * 2 + 18);
-          const pillX = (cc.width - pillW) / 2;
-
-          ctx.fillStyle = 'rgba(12, 13, 16, 0.72)';
-          ctx.beginPath();
-          ctx.roundRect(pillX, pillY, pillW, pillH, 31);
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-
-          ctx.textAlign = 'center';
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '600 21px "Instrument Sans", system-ui, sans-serif';
-          ctx.fillText(caption.title.slice(0, 38), cc.width / 2, pillY + 27);
-          ctx.fillStyle = 'rgba(255,255,255,0.72)';
-          ctx.font = '500 16px "Instrument Sans", system-ui, sans-serif';
-          ctx.fillText(caption.artist.slice(0, 42), cc.width / 2, pillY + 49);
-          ctx.restore();
-        }
-
-        return cc;
-      },
-      renderFrameToJpeg: async (timeSec, caption) => {
-        applyRig(timeSec);
-        gl.render(scene, camera);
-
-        const sourceCanvas = gl.domElement;
-        const cc = composeCanvasRef.current!;
-        const ctx = cc.getContext('2d')!;
-        ctx.drawImage(sourceCanvas, 0, 0, cc.width, cc.height);
-
-        if (caption) {
-          const padX = 28;
-          const pillY = cc.height - 98;
-          const pillH = 62;
-          ctx.save();
-          ctx.font = '600 22px "Instrument Sans", system-ui, sans-serif';
-          const titleW = ctx.measureText(caption.title).width;
-          ctx.font = '500 18px "Instrument Sans", system-ui, sans-serif';
-          const artistW = ctx.measureText(caption.artist).width;
-          const pillW = Math.min(cc.width - 72, Math.max(titleW, artistW) + padX * 2 + 18);
-          const pillX = (cc.width - pillW) / 2;
-
-          ctx.fillStyle = 'rgba(12, 13, 16, 0.72)';
-          ctx.beginPath();
-          ctx.roundRect(pillX, pillY, pillW, pillH, 31);
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-
-          ctx.textAlign = 'center';
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '600 21px "Instrument Sans", system-ui, sans-serif';
-          ctx.fillText(caption.title.slice(0, 38), cc.width / 2, pillY + 27);
-          ctx.fillStyle = 'rgba(255,255,255,0.72)';
-          ctx.font = '500 16px "Instrument Sans", system-ui, sans-serif';
-          ctx.fillText(caption.artist.slice(0, 42), cc.width / 2, pillY + 49);
-          ctx.restore();
-        }
-
-        return new Promise<Blob>((resolve, reject) => {
-          cc.toBlob(
+      renderFrameToCanvas: renderToCompose,
+      renderFrameToJpeg: (timeSec) =>
+        new Promise<Blob>((resolve, reject) => {
+          renderToCompose(timeSec).toBlob(
             (b) => (b ? resolve(b) : reject(new Error('toBlob returned null'))),
             'image/jpeg',
             0.94,
           );
-        });
-      },
+        }),
       endExport: () => {
-        exportModeRef.current = false;
-        const prev = prevCanvasStateRef.current;
-        if (prev) {
-          gl.setPixelRatio(prev.pixelRatio);
-          setSize(prev.width, prev.height, false);
-          const pCam = camera as THREE.PerspectiveCamera;
-          pCam.aspect = prev.aspect;
-          pCam.updateProjectionMatrix();
-          prevCanvasStateRef.current = null;
-        }
+        exportSizeRef.current = null;
+        const prev = prevRef.current;
+        if (!prev) return;
+        Object.assign(gl.domElement.style, { position: '', left: '', top: '' });
+        setDpr(prev.dpr);
+        setSize(prev.width, prev.height, true);
+        prevRef.current = null;
       },
     }));
 
     useFrame((state, delta) => {
-      if (exportModeRef.current) return;
+      if (exportSizeRef.current) return;
+
+      // Ease towards the frame measured in the page, so switching 1:1 / 4:5 feels like a zoom
+      const target = frameRef.current;
+      if (target) {
+        const live = liveFrameRef.current;
+        if (!live) {
+          liveFrameRef.current = { ...target };
+        } else {
+          const k = 1 - Math.exp(-delta * 14);
+          for (const key of ['x', 'y', 'width', 'height'] as const) {
+            const d = target[key] - live[key];
+            live[key] = Math.abs(d) < 0.2 ? target[key] : live[key] + d * k;
+          }
+        }
+      }
+
       if (isPlaying) {
         timeRef.current += Math.min(delta, 0.08);
         const now = state.clock.elapsedTime;
@@ -211,73 +331,39 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       applyRig(timeRef.current);
     });
 
-    const isDesk = sceneConfig.environment === 'desk';
-
     return (
       <>
-        <color attach="background" args={[isDesk ? '#e9e6df' : '#0d0f13']} />
-        <fog attach="fog" args={[isDesk ? '#e9e6df' : '#0d0f13', 9, 20]} />
+        <SoftShadows size={22} samples={9} focus={0.4} />
 
-        {/* Procedural studio softbox environment (soft matte reflections, zero overhead glare!) */}
-        <Environment resolution={256} frames={2}>
+        {/* Softboxes. Only seen as reflections on the metal, the acrylic and the grooves */}
+        <Environment resolution={256} frames={1}>
+          <color attach="background" args={['#15161a']} />
+          <Lightformer form="rect" intensity={2.2} color="#fff9f0" scale={[10, 4, 1]} position={[0, 7, -4]} rotation={[Math.PI / 2, 0, 0]} />
+          <Lightformer form="rect" intensity={1.5} color="#eef3ff" scale={[5, 5, 1]} position={[-7, 3.6, 2]} rotation={[0, Math.PI / 2, 0]} />
+          <Lightformer form="rect" intensity={1.1} color="#fff1dd" scale={[4, 3, 1]} position={[7, 3, 3]} rotation={[0, -Math.PI / 2, 0]} />
+          <Lightformer form="rect" intensity={0.9} color="#ffffff" scale={[12, 1.2, 1]} position={[0, 1.4, 9]} rotation={[0, Math.PI, 0]} />
+          {/* Floor bounce: what the front of the chassis reflects */}
           <Lightformer
             form="rect"
-            intensity={isDesk ? 0.85 : 0.95}
-            color="#fff7ea"
-            scale={[9, 5, 1]}
-            position={[0, 6.5, -2.5]}
-            rotation={[Math.PI / 2, 0, 0]}
-          />
-          <Lightformer
-            form="rect"
-            intensity={0.85}
-            color="#dce9ff"
-            scale={[6, 4, 1]}
-            position={[-6, 4, 1]}
-            rotation={[0, Math.PI / 2, 0]}
-          />
-          <Lightformer
-            form="rect"
-            intensity={0.75}
-            color="#ffe5c4"
-            scale={[6, 3, 1]}
-            position={[6, 3, 2]}
-            rotation={[0, -Math.PI / 2, 0]}
-          />
-          <Lightformer
-            form="ring"
-            intensity={0.65}
-            color="#ffffff"
-            scale={5}
-            position={[0, 5, -5]}
-            rotation={[0.4, 0, 0]}
+            intensity={environment === 'desk' ? 0.9 : 1.1}
+            color={environment === 'desk' ? '#e6e1d7' : theme.room}
+            scale={[22, 22, 1]}
+            position={[0, -2.4, 4]}
+            rotation={[-Math.PI / 2, 0, 0]}
           />
         </Environment>
 
-        {/* Lighting rig */}
-        <hemisphereLight args={[isDesk ? '#fffdf8' : '#b8c4d9', isDesk ? '#a69882' : '#1b1d24', isDesk ? 0.62 : 0.34]} />
-        <directionalLight
-          position={[3.8, 7.6, 4.4]}
-          intensity={isDesk ? 1.65 : 1.9}
-          color="#fff6e8"
-          castShadow
-          shadow-mapSize={[2048, 2048]}
-          shadow-camera-near={1}
-          shadow-camera-far={20}
-          shadow-camera-left={-5}
-          shadow-camera-right={5}
-          shadow-camera-top={5}
-          shadow-camera-bottom={-5}
-          shadow-bias={-0.0004}
-          shadow-normalBias={0.02}
-        />
-        <directionalLight position={[-4.5, 4.0, -2.5]} intensity={isDesk ? 0.55 : 0.78} color="#b9d1f7" />
-
-        <ATLP70XBT
-          ref={turntableRef}
-          environment={sceneConfig.environment}
+        <RoomSet
+          ref={roomRef}
+          environment={environment}
+          theme={theme}
+          coverUrl={track?.coverUrl}
+          showSleeve={sceneConfig.showSleeve}
           dustCoverOpen={sceneConfig.dustCoverOpen}
+          animateTheme
         />
+
+        <ATLP70XBT ref={turntableRef} dustCoverOpen={sceneConfig.dustCoverOpen} />
         <VinylRecord
           ref={vinylRef}
           config={vinylConfig}
@@ -287,6 +373,27 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
           realLabelCrop={vinylConfig.labelCrop}
         />
         <ArticulatedHands ref={handsRef} style={sceneConfig.handStyle} />
+
+        <mesh ref={scrimRef} visible={Boolean(captionInfo)} renderOrder={998} frustumCulled={false} geometry={overlay.scrimGeometry}>
+          <meshBasicMaterial
+            map={overlay.scrim}
+            transparent
+            opacity={tints.scrimOpacity}
+            depthTest={false}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </mesh>
+        <mesh ref={captionRef} visible={Boolean(captionInfo)} renderOrder={999} frustumCulled={false}>
+          <planeGeometry args={[1, 1]} />
+          <meshBasicMaterial
+            map={overlay.texture}
+            transparent
+            depthTest={false}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </mesh>
       </>
     );
   },
@@ -330,7 +437,7 @@ class StageErrorBoundary extends React.Component<
             justifyContent: 'center',
             gap: 12,
             overflow: 'auto',
-            fontFamily: 'var(--font-mono)',
+            fontFamily: 'ui-monospace, monospace',
             fontSize: 12,
           }}
         >
@@ -360,7 +467,7 @@ class StageErrorBoundary extends React.Component<
           )}
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-solid"
             style={{ alignSelf: 'flex-start' }}
             onClick={() => window.location.reload()}
           >
@@ -378,8 +485,8 @@ export const TurntableStage = forwardRef<StageCaptureController, TurntableStageP
 
   useImperativeHandle(ref, () => ({
     beginExport: (w, h) => innerRef.current!.beginExport(w, h),
-    renderFrameToCanvas: (t, caption) => innerRef.current!.renderFrameToCanvas(t, caption),
-    renderFrameToJpeg: (t, caption) => innerRef.current!.renderFrameToJpeg(t, caption),
+    renderFrameToCanvas: (t) => innerRef.current!.renderFrameToCanvas(t),
+    renderFrameToJpeg: (t) => innerRef.current!.renderFrameToJpeg(t),
     endExport: () => innerRef.current!.endExport(),
   }));
 
@@ -388,12 +495,12 @@ export const TurntableStage = forwardRef<StageCaptureController, TurntableStageP
       <Canvas
         shadows
         dpr={[1, 2]}
-        camera={{ position: [0, 5.15, 4.15], fov: 38, near: 0.1, far: 45 }}
+        camera={{ position: [0, 7, 11], fov: 28, near: 0.1, far: 60 }}
         gl={{
           preserveDrawingBuffer: true,
           antialias: true,
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 0.96,
+          toneMapping: THREE.NeutralToneMapping,
+          toneMappingExposure: 1,
         }}
         style={{ width: '100%', height: '100%', display: 'block' }}
       >

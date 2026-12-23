@@ -682,7 +682,8 @@ function discogsHeaders(): Record<string, string> {
 function buildCleanLabel(vinylFormats: NonNullable<DiscogsRelease['formats']>, isBlackFallback: boolean): string {
   const customTexts = vinylFormats.map((f) => f.text?.trim()).filter((t): t is string => Boolean(t));
   if (customTexts.length > 0) {
-    return cleanPressingNote(customTexts[0]);
+    // Multi-disc editions carry one text per disc ("Yellow", "Violet"): name them all
+    return cleanPressingNote([...new Set(customTexts)].join(' / '));
   }
   if (isBlackFallback) {
     return 'LP Negro estándar';
@@ -692,7 +693,7 @@ function buildCleanLabel(vinylFormats: NonNullable<DiscogsRelease['formats']>, i
   if (interesting.length > 0) {
     return cleanPressingNote(interesting.slice(0, 2).join(', '));
   }
-  return 'LP Negro estándar';
+  return 'LP estándar';
 }
 
 async function fetchSingleDiscogsReleaseVariant(

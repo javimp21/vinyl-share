@@ -1,11 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
-import { TurntableStage } from './components/TurntableStage';
-import { ControlSidebar } from './components/ControlSidebar';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Search } from 'lucide-react';
+import { TurntableStage, type FrameRect } from './components/TurntableStage';
+import { Transport } from './components/Transport';
+import { ExportDock } from './components/ExportDock';
+import { SearchPanel, type QuickPick } from './components/panel/SearchPanel';
+import { DiscTab, type KeyFormProps, type SaveResult } from './components/panel/DiscTab';
+import { SceneTab } from './components/panel/SceneTab';
+import { VideoTab } from './components/panel/VideoTab';
 import { LiveAudioController } from './lib/audioPreview';
 import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
-import { computeRigState, getTimelineMarkers } from './lib/timeline';
+import { deriveRoomTheme } from './lib/roomTheme';
+import { cleanTitle } from './lib/caption';
+import { computeRigState, getTimelineMarkers, NON_MUSIC_DURATION } from './lib/timeline';
 import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
 import type {
   AlbumResult,
@@ -20,33 +27,34 @@ import type {
   VinylVariant,
 } from './types';
 
-function formatTime(sec: number): string {
-  const s = Math.max(0, sec);
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
-}
-
-const PHASE_LABELS: Record<string, string> = {
-  entering: 'Entrando vinilo',
-  placing: 'Colocando vinilo',
-  pressing: 'Pulsando START',
-  starting: 'Bajando aguja',
-  playing: 'Reproduciendo · 33⅓',
-  returning: 'Volviendo brazo',
-  stopped: 'Listo',
-};
-
 const INITIAL_VINYL: VinylConfig = {
   pattern: 'splatter',
-  primaryColor: '#191b20',
-  secondaryColor: '#d43f35',
-  accentColor: '#f0b84d',
+  primaryColor: '#f4b41a',
+  secondaryColor: '#17171a',
+  accentColor: '#f7f2e6',
   translucent: false,
   seed: 2026,
   source: 'cover',
-  pressingNote: 'Busca una canción para sacar el prensaje real o la paleta de su portada',
 };
+const INITIAL_ROOM = ['#f4b41a'];
+// Opens on the record already spinning, with the room lit
+const INITIAL_TIME = 10.4;
+
+type EditTab = 'disc' | 'scene' | 'video';
+const TABS: Array<[EditTab, string]> = [
+  ['disc', 'Disco'],
+  ['scene', 'Escena'],
+  ['video', 'Vídeo'],
+];
+
+const IDLE_EXPORT: ExportProgress = { status: 'idle', message: '', frame: 0, totalFrames: 0 };
+
+const seedFor = (track: TrackResult) =>
+  Math.abs(track.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7));
+
+
+// Rendering the canvas host again mid-export would reset its size, so it only follows its own props
+const Stage = memo(TurntableStage);
 
 export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
@@ -69,11 +77,12 @@ export default function App() {
 
   const [sceneConfig, setSceneConfig] = useState<SceneConfig>({
     handStyle: 'natural',
-    environment: 'desk',
-    dustCoverOpen: true,
+    environment: 'color',
+    dustCoverOpen: false,
     cameraMode: 'dynamic',
     aspect: 'square',
-    showCaption: false,
+    showCaption: true,
+    showSleeve: true,
     centerLabelMode: 'real',
   });
 
@@ -83,20 +92,30 @@ export default function App() {
   const [audioStartOffset, setAudioStartOffset] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [displayTime, setDisplayTime] = useState(8.2);
-  const [exportProgress, setExportProgress] = useState<ExportProgress>({
-    status: 'idle',
-    message: '',
-    frame: 0,
-    totalFrames: 0,
-  });
+  const [displayTime, setDisplayTime] = useState(INITIAL_TIME);
+  const [exportProgress, setExportProgress] = useState<ExportProgress>(IDLE_EXPORT);
+
+  // Room color follows the cover until the user picks another one
+  const [roomColors, setRoomColors] = useState<string[]>(INITIAL_ROOM);
+  const [roomPick, setRoomPick] = useState<string | null>(null);
+
+  const [searchOpen, setSearchOpen] = useState(true);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [tab, setTab] = useState<EditTab>('disc');
+  const [busyPick, setBusyPick] = useState<string | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const stageRef = useRef<StageCaptureController | null>(null);
-  const timeRef = useRef(8.2);
+  const timeRef = useRef(INITIAL_TIME);
   const audioRef = useRef<LiveAudioController | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const searchReqIdRef = useRef(0);
   const browseReqIdRef = useRef(0);
+  const selectReqIdRef = useRef(0);
+  const frameElRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<FrameRect | null>(null);
   const artistReleasesCacheRef = useRef<Map<string, { albums: AlbumResult[]; singles: AlbumResult[] }>>(
     new Map(),
   );
@@ -263,14 +282,6 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleTogglePlay, isExporting]);
-
-  const handleRestart = () => {
-    audioRef.current?.unlock();
-    timeRef.current = 0;
-    setDisplayTime(0);
-    audioRef.current?.resetTriggers();
-    setIsPlaying(true);
-  };
 
   const handleScrub = (nextTime: number) => {
     timeRef.current = nextTime;
@@ -479,6 +490,7 @@ export default function App() {
   }, []);
 
   const runVinylLookup = useCallback(async (track: TrackResult, seed: number) => {
+    const reqId = selectReqIdRef.current;
     setLoadingVinylInfo(true);
     try {
       const url =
@@ -488,6 +500,8 @@ export default function App() {
       const res = await fetch(url);
       if (res.ok) {
         const suggestion = (await res.json()) as VinylSuggestion;
+        // Another record was chosen while this one was being looked up
+        if (reqId !== selectReqIdRef.current) return;
         setDetectedVariants(suggestion.variants ?? []);
         const applied = applySuggestion(suggestion, seed);
         if (!applied && suggestion.foundRealVinyl && suggestion.pressingNote) {
@@ -502,9 +516,19 @@ export default function App() {
     } catch {
       // Keep cover palette silently
     } finally {
-      setLoadingVinylInfo(false);
+      if (reqId === selectReqIdRef.current) setLoadingVinylInfo(false);
     }
   }, [applySuggestion]);
+
+  const loadTrackLook = useCallback(async (track: TrackResult, seed: number, reqId: number) => {
+    const palette = await extractCoverPalette(track.coverUrl, seed);
+    if (reqId !== selectReqIdRef.current) return false;
+    lastPaletteRef.current = palette;
+    setVinylConfig(buildVinylFromPalette(palette, seed));
+    setRoomColors(palette.room);
+    setRoomPick(null);
+    return true;
+  }, []);
 
   const handleUploadLocalAudio = async (file: File): Promise<{ ok: boolean; error?: string }> => {
     try {
@@ -542,14 +566,11 @@ export default function App() {
           if (detected) {
             setSelectedTrack(detected);
             setDetectedVariants([]);
-            replaceExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
-            const seed = Math.abs(
-              detected.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-            );
-            if (detected.coverUrl) {
-              const palette = await extractCoverPalette(detected.coverUrl, seed);
-              lastPaletteRef.current = palette;
-              setVinylConfig(buildVinylFromPalette(palette, seed));
+            replaceExportProgress(IDLE_EXPORT);
+            const seed = seedFor(detected);
+            const reqId = ++selectReqIdRef.current;
+            if (detected.coverUrl && !(await loadTrackLook(detected, seed, reqId))) {
+              return { ok: true };
             }
             timeRef.current = 0;
             setDisplayTime(0);
@@ -587,15 +608,14 @@ export default function App() {
     setAudioStartOffset(0);
     setPreviewDuration(29.5);
     setDetectedVariants([]);
-    replaceExportProgress({ status: 'idle', message: '', frame: 0, totalFrames: 0 });
-    const seed = Math.abs(
-      track.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-    );
+    replaceExportProgress(IDLE_EXPORT);
+    setSearchOpen(false);
+    setSearchFocused(false);
+    const seed = seedFor(track);
+    const reqId = ++selectReqIdRef.current;
 
-    // 1. Immediately extract cover palette so vinyl changes visually in <200ms
-    const palette = await extractCoverPalette(track.coverUrl, seed);
-    lastPaletteRef.current = palette;
-    setVinylConfig(buildVinylFromPalette(palette, seed));
+    // 1. Cover palette first, so record and room change right away
+    if (!(await loadTrackLook(track, seed, reqId))) return;
 
     // Jump to start & play full sequence right away
     timeRef.current = 0;
@@ -667,10 +687,7 @@ export default function App() {
       }
       setDiscogsConfigured(true);
       if (selectedTrack) {
-        const seed = Math.abs(
-          selectedTrack.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-        );
-        void runVinylLookup(selectedTrack, seed);
+        void runVinylLookup(selectedTrack, seedFor(selectedTrack));
       }
       return { ok: true };
     } catch {
@@ -691,10 +708,7 @@ export default function App() {
       }
       setTavilyConfigured(true);
       if (selectedTrack) {
-        const seed = Math.abs(
-          selectedTrack.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7),
-        );
-        void runVinylLookup(selectedTrack, seed);
+        void runVinylLookup(selectedTrack, seedFor(selectedTrack));
       }
       return { ok: true };
     } catch {
@@ -708,20 +722,56 @@ export default function App() {
     const palette = lastPaletteRef.current ?? (await extractCoverPalette(selectedTrack.coverUrl, seed));
     lastPaletteRef.current = palette;
     setVinylConfig(buildVinylFromPalette(palette, seed));
+    setRoomColors(palette.room);
+    setRoomPick(null);
   };
 
-  const handleApplyDiscogsUrl = async (url: string) => {
-    const res = await fetch('/api/discogs-release', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
-    if (!res.ok) return;
-    const suggestion = (await res.json()) as VinylSuggestion;
-    if (suggestion.variants?.length) {
-      setDetectedVariants(suggestion.variants);
+  const handleApplyDiscogsUrl = async (url: string): Promise<SaveResult> => {
+    const failed = { ok: false, error: 'Discogs no ha devuelto esa edición. Revisa la URL o el ID.' };
+    try {
+      const res = await fetch('/api/discogs-release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      if (!res.ok) return failed;
+      const suggestion = (await res.json()) as VinylSuggestion;
+      if (suggestion.variants?.length) setDetectedVariants(suggestion.variants);
+      const applied = applySuggestion(suggestion, Math.floor(Math.random() * 10000));
+      return applied || suggestion.variants?.length ? { ok: true } : failed;
+    } catch {
+      return failed;
     }
-    applySuggestion(suggestion, Math.floor(Math.random() * 10000));
+  };
+
+  const handleQuickPick = async (pick: QuickPick) => {
+    audioRef.current?.unlock();
+    setBusyPick(pick.query);
+    setPickError(null);
+    try {
+      const res = await fetch(`/api/search?q=${encodeURIComponent(pick.query)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { results: found = [] } = (await res.json()) as { results?: TrackResult[] };
+      if (!found[0]) throw new Error('empty');
+      await handleSelectTrack(found[0]);
+    } catch {
+      setPickError('No se ha podido cargar la canción. Prueba otra vez o búscala arriba.');
+    } finally {
+      setBusyPick(null);
+    }
+  };
+
+  const handleUpload = async (file: File) => {
+    setUploading(true);
+    setUploadError(null);
+    const res = await handleUploadLocalAudio(file);
+    setUploading(false);
+    if (res.ok) {
+      setSearchOpen(false);
+      setSearchFocused(false);
+    } else {
+      setUploadError(res.error || 'No se ha podido leer el archivo.');
+    }
   };
 
   const handleExport = async () => {
@@ -738,7 +788,6 @@ export default function App() {
       aspect: sceneConfig.aspect,
       playDuration,
       audioStartOffset,
-      showCaption: sceneConfig.showCaption,
       fps: 30,
       useLocalFfmpegFallback: localExportAvailable,
       abortSignal: controller.signal,
@@ -752,169 +801,274 @@ export default function App() {
     exportAbortRef.current?.abort();
   };
 
-  return (
-    <div className="app-shell">
-      <main className="stage-column">
-        <header className="stage-topbar">
-          <div className="brand">
-            <span className="brand-dot" />
-            <span className="brand-title">Vinyl Share</span>
-            <span className="brand-sub">AT-LP70XBT · Black / Silver</span>
-          </div>
-          <div className="stage-status-chip">
-            <span className="phase-badge">{PHASE_LABELS[rigSnapshot.phase] ?? 'Listo'}</span>
-            <span>{rigSnapshot.platterRpm.toFixed(1)} RPM</span>
-          </div>
-        </header>
+  const theme = useMemo(
+    () => deriveRoomTheme(roomPick ?? roomColors[0]),
+    [roomColors, roomPick],
+  );
+  const roomOptions = useMemo(() => {
+    const options = roomColors.map((source) => ({ source, room: deriveRoomTheme(source).room }));
+    return options.filter((o, i) => options.findIndex((x) => x.room === o.room) === i);
+  }, [roomColors]);
 
-        <div className="canvas-viewport">
+  // The page takes the same light as the room: dark until the needle drops
+  const pageLit =
+    sceneConfig.environment === 'desk' || (sceneConfig.environment === 'color' && rigSnapshot.lit > 0.3);
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const vars: Record<string, string> = pageLit
+      ? { '--room': theme.room, '--surface': theme.surface, '--ink': theme.ink }
+      : { '--room': theme.roomOff, '--surface': theme.surfaceOff, '--ink': theme.inkOff };
+    for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+    const dark = !pageLit || theme.isDark;
+    root.style.colorScheme = dark ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', vars['--room']);
+  }, [pageLit, theme]);
+
+  // Tell the 3D stage where the exported frame sits on the page
+  useLayoutEffect(() => {
+    const el = frameElRef.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) frameRef.current = { x: r.left, y: r.top, width: r.width, height: r.height };
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    ro.observe(document.documentElement);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const r = frameElRef.current?.getBoundingClientRect();
+    if (r && r.width > 0) frameRef.current = { x: r.left, y: r.top, width: r.width, height: r.height };
+  });
+
+  const hasMusic = Boolean(selectedTrack || localAudio);
+  const showSearch = searchOpen || !hasMusic;
+  // On phones the results need the whole screen
+  const searchExpanded =
+    showSearch && (hasMusic || searchFocused || searchQuery.trim() !== '' || browseView.kind !== 'search');
+
+  const closeSearch = () => {
+    setSearchFocused(false);
+    if (hasMusic) {
+      setSearchOpen(false);
+    } else {
+      setSearchQuery('');
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+  };
+
+  const keyForms: KeyFormProps[] = [];
+  if (!discogsConfigured && canEditDiscogsToken) {
+    keyForms.push({
+      title: 'Conectar Discogs',
+      placeholder: 'Token personal',
+      help: (
+        <>
+          Crea un token gratis en{' '}
+          <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noreferrer">
+            discogs.com
+          </a>{' '}
+          para ver todas las ediciones en vinilo.
+        </>
+      ),
+      onSave: handleSaveDiscogsToken,
+    });
+  }
+  if (!tavilyConfigured && canEditTavilyToken) {
+    keyForms.push({
+      title: 'Conectar la búsqueda en tiendas',
+      placeholder: 'tvly-...',
+      help: (
+        <>
+          Crea una clave gratis en{' '}
+          <a href="https://app.tavily.com/home" target="_blank" rel="noreferrer">
+            app.tavily.com
+          </a>{' '}
+          para encontrar colores que Discogs no indica.
+        </>
+      ),
+      onSave: handleSaveTavilyToken,
+    });
+  }
+
+  const patchScene = (patch: Partial<SceneConfig>) => setSceneConfig((prev) => ({ ...prev, ...patch }));
+  const title = selectedTrack ? cleanTitle(selectedTrack.title) : (localAudio?.name ?? '');
+
+  return (
+    <div
+      className="app"
+      data-env={sceneConfig.environment}
+      data-view={showSearch ? 'search' : 'edit'}
+      data-welcome={!hasMusic || undefined}
+      data-expanded={searchExpanded || undefined}
+    >
+      <div className="canvas-host">
+        <Stage
+          ref={stageRef}
+          sceneConfig={sceneConfig}
+          timelineConfig={timelineConfig}
+          vinylConfig={vinylConfig}
+          theme={theme}
+          track={selectedTrack}
+          timeRef={timeRef}
+          frameRef={frameRef}
+          isPlaying={isPlaying}
+          onTimeTick={handleTimeTick}
+        />
+      </div>
+
+      <main className="stage">
+        <div className="brand">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <circle cx="12" cy="12" r="12" fill="currentColor" />
+            <circle cx="12" cy="12" r="4.4" fill="var(--room)" />
+            <circle cx="12" cy="12" r="1.1" fill="currentColor" />
+          </svg>
+          Vinyl Share
+        </div>
+        <div className="frame-area">
           <div
-            className={`canvas-frame ${sceneConfig.aspect === 'portrait' ? 'portrait' : ''} ${isExporting ? 'exporting' : ''}`}
-            onClick={() => {
-              if (!isExporting) handleTogglePlay();
-            }}
+            ref={frameElRef}
+            className={`frame ${sceneConfig.aspect}`}
             role="button"
             tabIndex={0}
-            aria-label={isPlaying ? 'Pausar vídeo' : 'Reproducir vídeo'}
+            aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+            aria-disabled={isExporting}
+            onClick={handleTogglePlay}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleTogglePlay();
+            }}
           >
-            <TurntableStage
-              ref={stageRef}
-              sceneConfig={sceneConfig}
-              timelineConfig={timelineConfig}
-              vinylConfig={vinylConfig}
-              track={selectedTrack}
-              timeRef={timeRef}
-              isPlaying={isPlaying}
-              onTimeTick={handleTimeTick}
-            />
-            {!isExporting && (
-              <div className="play-hint-overlay">
-                <div className="play-hint-pill">
-                  {isPlaying ? <Pause size={22} /> : <Play size={22} style={{ marginLeft: 2 }} />}
-                </div>
-              </div>
-            )}
-            {sceneConfig.showCaption && selectedTrack && (
-              <div className="live-caption-overlay">
-                <div className="live-caption-title">{selectedTrack.title}</div>
-                <div className="live-caption-artist">{selectedTrack.artist}</div>
-              </div>
-            )}
+            <i />
+            <i />
+            <i />
+            <i />
           </div>
         </div>
-
-        <div className="transport-bar">
-          <div className="transport-row">
-            <button
-              type="button"
-              className="icon-btn primary"
-              onClick={handleTogglePlay}
-              aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
-            >
-              {isPlaying ? <Pause size={15} /> : <Play size={15} />}
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={handleRestart}
-              aria-label="Desde el principio"
-            >
-              <RotateCcw size={14} />
-            </button>
-
-            <div className="scrubber-wrap">
-              <input
-                type="range"
-                className="scrubber"
-                min={0}
-                max={markers.totalDuration}
-                step={0.05}
-                value={displayTime}
-                onChange={(e) => handleScrub(Number(e.target.value))}
-                aria-label="Línea de tiempo"
-              />
-              <div className="marker-row">
-                <button type="button" className="jump-btn" onClick={() => handleScrub(1.25)}>
-                  1.2s Manos
-                </button>
-                <button type="button" className="jump-btn" onClick={() => handleScrub(markers.buttonPressTime)}>
-                  3.8s START
-                </button>
-                <button type="button" className="jump-btn" onClick={() => handleScrub(markers.needleDropTime + 2.0)}>
-                  8s Aguja
-                </button>
-                <button type="button" className="jump-btn" onClick={() => handleScrub(markers.needleLiftTime + 0.8)}>
-                  Retorno
-                </button>
-              </div>
-            </div>
-
-            <span className="timecode">
-              {formatTime(displayTime)} / {formatTime(markers.totalDuration)}
-            </span>
-
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setMuted((m) => !m)}
-              aria-label={muted ? 'Activar audio' : 'Silenciar'}
-            >
-              {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-            </button>
-          </div>
-        </div>
+        <Transport
+          time={displayTime}
+          phase={rigSnapshot.phase}
+          markers={markers}
+          isPlaying={isPlaying}
+          muted={muted}
+          disabled={isExporting}
+          onTogglePlay={handleTogglePlay}
+          onScrub={handleScrub}
+          onToggleMuted={() => setMuted((m) => !m)}
+        />
       </main>
 
-      <ControlSidebar
-        searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
-        onSearch={handleSearch}
-        searching={searching}
-        hasSearched={hasSearched}
-        searchError={searchError}
-        results={results}
-        artists={artists}
-        albums={albums}
-        browseView={browseView}
-        onOpenArtist={handleOpenArtist}
-        onOpenAlbum={handleOpenAlbum}
-        onBrowseBack={handleBrowseBack}
-        selectedTrack={selectedTrack}
-        onSelectTrack={handleSelectTrack}
-        localAudio={localAudio}
-        onUploadLocalAudio={handleUploadLocalAudio}
-        onClearLocalAudio={handleClearLocalAudio}
-        loadingVinylInfo={loadingVinylInfo}
-        vinylConfig={vinylConfig}
-        detectedVariants={detectedVariants}
-        onApplyVariant={handleApplyVariant}
-        onToggleDiscPhotoKind={handleToggleDiscPhotoKind}
-        onVinylConfigChange={(patch) => setVinylConfig((prev) => ({ ...prev, ...patch }))}
-        onRestoreCoverPalette={handleRestoreCoverPalette}
-        onApplyDiscogsUrl={handleApplyDiscogsUrl}
-        discogsConfigured={discogsConfigured}
-        canEditDiscogsToken={canEditDiscogsToken}
-        onSaveDiscogsToken={handleSaveDiscogsToken}
-        tavilyConfigured={tavilyConfigured}
-        canEditTavilyToken={canEditTavilyToken}
-        onSaveTavilyToken={handleSaveTavilyToken}
-        sceneConfig={sceneConfig}
-        onSceneConfigChange={(patch) => setSceneConfig((prev) => ({ ...prev, ...patch }))}
-        playDuration={playDuration}
-        onPlayDurationChange={(sec) => {
-          setPlayDuration(sec);
-          if (timeRef.current > sec + 9.2) {
-            timeRef.current = 0;
-            setDisplayTime(0);
-          }
-        }}
-        audioStartOffset={audioStartOffset}
-        maxAudioStartOffset={maxAudioStartOffset}
-        onAudioStartOffsetChange={setAudioStartOffset}
-        exportProgress={exportProgress}
-        onExport={handleExport}
-        onCancelExport={handleCancelExport}
-      />
+      <aside className="panel">
+        {showSearch ? (
+          <SearchPanel
+            welcome={!hasMusic}
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            onSubmit={() => void handleSearch()}
+            onFocus={() => setSearchFocused(true)}
+            searching={searching}
+            hasSearched={hasSearched}
+            error={searchError}
+            results={results}
+            artists={artists}
+            albums={albums}
+            browseView={browseView}
+            onOpenArtist={handleOpenArtist}
+            onOpenAlbum={handleOpenAlbum}
+            onBrowseBack={handleBrowseBack}
+            selectedTrackId={selectedTrack?.id}
+            onSelectTrack={handleSelectTrack}
+            onQuickPick={handleQuickPick}
+            busyPick={busyPick}
+            pickError={pickError}
+            onUpload={handleUpload}
+            uploading={uploading}
+            uploadError={uploadError}
+            onClose={searchExpanded ? closeSearch : undefined}
+          />
+        ) : (
+          <>
+            <header className="song">
+              <h1 data-long={title.split(/\s+/).some((w) => w.length > 11) || undefined}>{title}</h1>
+              <p>{selectedTrack?.artist || 'Tu archivo de audio'}</p>
+              <button type="button" className="btn" onClick={() => setSearchOpen(true)} disabled={isExporting}>
+                <Search size={18} aria-hidden="true" /> Cambiar
+              </button>
+            </header>
+            <fieldset className="edit" disabled={isExporting}>
+              <div className="tabs" role="tablist" aria-label="Editar">
+                {TABS.map(([id, name]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    id={`tab-${id}`}
+                    aria-selected={tab === id}
+                    aria-controls="tab-panel"
+                    onClick={() => setTab(id)}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+              <div className="tab-panel" id="tab-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} key={tab}>
+                {tab === 'disc' && (
+                  <DiscTab
+                    vinylConfig={vinylConfig}
+                    coverUrl={selectedTrack?.coverUrl}
+                    variants={detectedVariants}
+                    loadingVariants={loadingVinylInfo}
+                    onApplyVariant={handleApplyVariant}
+                    onVinylConfigChange={(patch) => setVinylConfig((prev) => ({ ...prev, ...patch }))}
+                    onToggleDiscPhotoKind={handleToggleDiscPhotoKind}
+                    onRestoreCoverPalette={handleRestoreCoverPalette}
+                    sceneConfig={sceneConfig}
+                    onSceneConfigChange={patchScene}
+                    onApplyDiscogsUrl={handleApplyDiscogsUrl}
+                    keyForms={keyForms}
+                  />
+                )}
+                {tab === 'scene' && (
+                  <SceneTab
+                    sceneConfig={sceneConfig}
+                    onSceneConfigChange={patchScene}
+                    roomOptions={roomOptions}
+                    activeRoom={theme.room}
+                    onRoomPick={setRoomPick}
+                  />
+                )}
+                {tab === 'video' && (
+                  <VideoTab
+                    sceneConfig={sceneConfig}
+                    onSceneConfigChange={patchScene}
+                    playDuration={playDuration}
+                    onPlayDurationChange={(sec) => {
+                      setPlayDuration(sec);
+                      if (timeRef.current > sec + NON_MUSIC_DURATION) {
+                        timeRef.current = 0;
+                        setDisplayTime(0);
+                      }
+                    }}
+                    totalDuration={markers.totalDuration}
+                    audioStartOffset={audioStartOffset}
+                    maxAudioStartOffset={maxAudioStartOffset}
+                    onAudioStartOffsetChange={setAudioStartOffset}
+                    localAudio={localAudio}
+                    onUpload={handleUpload}
+                    onClearLocalAudio={handleClearLocalAudio}
+                    uploading={uploading}
+                    uploadError={uploadError}
+                  />
+                )}
+              </div>
+            </fieldset>
+            <ExportDock progress={exportProgress} onExport={() => void handleExport()} onCancel={handleCancelExport} />
+          </>
+        )}
+      </aside>
     </div>
   );
 }

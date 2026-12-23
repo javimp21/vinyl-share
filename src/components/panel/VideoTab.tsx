@@ -1,0 +1,135 @@
+import React, { useRef } from 'react';
+import { FileAudio, X } from 'lucide-react';
+import type { AspectPreset, SceneConfig } from '../../types';
+import { Slider, Spinner, Switch } from './controls';
+
+export interface VideoTabProps {
+  sceneConfig: SceneConfig;
+  onSceneConfigChange: (patch: Partial<SceneConfig>) => void;
+  playDuration: number;
+  onPlayDurationChange: (sec: number) => void;
+  totalDuration: number;
+  audioStartOffset: number;
+  maxAudioStartOffset: number;
+  onAudioStartOffsetChange: (sec: number) => void;
+  localAudio: { name: string; durationSec: number } | null;
+  onUpload: (file: File) => void;
+  onClearLocalAudio: () => void;
+  uploading: boolean;
+  uploadError: string | null;
+}
+
+export function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec + 0.001));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export const VideoTab: React.FC<VideoTabProps> = ({
+  sceneConfig,
+  onSceneConfigChange,
+  playDuration,
+  onPlayDurationChange,
+  totalDuration,
+  audioStartOffset,
+  maxAudioStartOffset,
+  onAudioStartOffsetChange,
+  localAudio,
+  onUpload,
+  onClearLocalAudio,
+  uploading,
+  uploadError,
+}) => {
+  const fileRef = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <section className="field">
+        <span className="field-label" id="format-label">
+          Formato
+        </span>
+        <div className="formats" role="radiogroup" aria-labelledby="format-label">
+          {(
+            [
+              ['square', 'Cuadrado', '1:1'],
+              ['portrait', 'Vertical', '4:5'],
+            ] as Array<[AspectPreset, string, string]>
+          ).map(([val, name, ratio]) => (
+            <button
+              key={val}
+              type="button"
+              role="radio"
+              aria-checked={sceneConfig.aspect === val}
+              onClick={() => onSceneConfigChange({ aspect: val })}
+            >
+              <i className={val} aria-hidden="true" />
+              <span>
+                {name} <small>{ratio}</small>
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <div className="switches">
+        <Switch
+          label="Canción y artista en el vídeo"
+          checked={sceneConfig.showCaption}
+          onChange={(showCaption) => onSceneConfigChange({ showCaption })}
+        />
+      </div>
+
+      <Slider
+        label="Música"
+        value={playDuration}
+        min={8}
+        max={24}
+        display={`${playDuration} s de ${Math.round(totalDuration)} s de vídeo`}
+        onChange={onPlayDurationChange}
+      />
+      <Slider
+        label="Empieza en"
+        value={Math.min(audioStartOffset, maxAudioStartOffset)}
+        min={0}
+        max={maxAudioStartOffset}
+        display={formatClock(audioStartOffset)}
+        onChange={onAudioStartOffsetChange}
+      />
+
+      <section className="field">
+        {localAudio ? (
+          <div className="file">
+            <FileAudio size={18} aria-hidden="true" />
+            <span className="row-text">
+              <b>{localAudio.name}</b>
+              <small>Archivo completo, {formatClock(localAudio.durationSec)}</small>
+            </span>
+            <button type="button" className="icon-btn" onClick={onClearLocalAudio} aria-label="Quitar el archivo">
+              <X size={18} />
+            </button>
+          </div>
+        ) : (
+          <>
+            <p className="note">
+              La preview solo trae unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.
+            </p>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="audio/*"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) onUpload(file);
+              }}
+            />
+            <button type="button" className="btn btn-quiet" disabled={uploading} onClick={() => fileRef.current?.click()}>
+              {uploading ? <Spinner size={18} /> : <FileAudio size={18} aria-hidden="true" />}
+              {uploading ? 'Leyendo el archivo' : 'Usar un archivo de audio'}
+            </button>
+          </>
+        )}
+        {uploadError && <p className="error">{uploadError}</p>}
+      </section>
+    </>
+  );
+};
