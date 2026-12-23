@@ -19,12 +19,15 @@ Built because X/Twitter stopped showing playable Spotify previews.
   - Perceptual **cover-palette fallback** when no pressing data is available.
 - **4-mode center label**: `Real` (cropped from the real vinyl photo when available, falling back to cover art), `Portada`, `Negro`, or `Blanco`.
 - **Local full-audio upload**: Upload your own `MP3`, `WAV`, `M4A`, `FLAC`, `OGG`, or `AAC` file to pick any timestamp. Uses `ffprobe` tag reading + filename cleanup + catalog lookup to auto-populate cover art, caption metadata, and Discogs vinyl lookup (with embedded cover extraction fallback).
+- **YouTube audio**: search videos or paste a link. On the web nothing has to be installed: the video plays in the official embedded player while the browser records, trims and converts the sound of the tab (desktop Chrome or Edge). When the local server has `yt-dlp`, it downloads the audio instead, also from the command line with `npm run yt-audio -- --help`.
+- **Moment picker and long clips**: audition any moment of a full track and use from 6 seconds up to 10 minutes of it. The tonearm tracks inward across the record as it plays.
 - **Deterministic MP4 export**: Frame-by-frame WebGL capture encoded in the browser with **WebCodecs** (or piped over WebSocket into local **FFmpeg** as a fallback), with the song title rendered inside the scene, mixed with synthesized turntable foley (`START` click, needle drop/lift, vinyl settle) and encoded as `yuv420p` H.264 + AAC (`30 fps`, `1:1` or `4:5`).
 
 ## Prerequisites
 
 - **Node.js 20+**
 - **`ffmpeg`** and **`ffprobe`** available on `PATH`
+- **`yt-dlp`** on `PATH` (optional: faster YouTube audio than recording it)
 
 ## Quick Start
 

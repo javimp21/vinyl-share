@@ -2,17 +2,21 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, 
 import { Search } from 'lucide-react';
 import { TurntableStage, type FrameRect } from './components/TurntableStage';
 import { Transport } from './components/Transport';
+import { YoutubeCapture, type CapturedAudio } from './components/YoutubeCapture';
 import { ExportDock } from './components/ExportDock';
 import { SearchPanel, type QuickPick } from './components/panel/SearchPanel';
 import { DiscTab, type KeyFormProps, type SaveResult } from './components/panel/DiscTab';
 import { SceneTab } from './components/panel/SceneTab';
 import { VideoTab } from './components/panel/VideoTab';
+import type { YoutubeFetchOptions, YoutubeProps } from './components/panel/youtube';
 import { LiveAudioController } from './lib/audioPreview';
 import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
 import { deriveRoomTheme } from './lib/roomTheme';
+import { canCaptureTabAudio } from './lib/tabAudio';
+import { youtubeVideoId } from './lib/youtubePlayer';
 import { cleanTitle } from './lib/caption';
-import { computeRigState, getTimelineMarkers, NON_MUSIC_DURATION } from './lib/timeline';
+import { computeRigState, getTimelineMarkers, MAX_PLAY_DURATION, MIN_PLAY_DURATION } from './lib/timeline';
 import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
 import type {
   AlbumResult,
@@ -48,6 +52,14 @@ const TABS: Array<[EditTab, string]> = [
 ];
 
 const IDLE_EXPORT: ExportProgress = { status: 'idle', message: '', frame: 0, totalFrames: 0 };
+
+interface LocalAudio {
+  url: string;
+  name: string;
+  durationSec: number;
+  fromYoutube?: boolean;
+  youtubeUrl?: string;
+}
 
 const seedFor = (track: TrackResult) =>
   Math.abs(track.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7));
@@ -88,7 +100,7 @@ export default function App() {
 
   const [playDuration, setPlayDuration] = useState(14);
   const [previewDuration, setPreviewDuration] = useState(29.5);
-  const [localAudio, setLocalAudio] = useState<{ url: string; name: string; durationSec: number } | null>(null);
+  const [localAudio, setLocalAudio] = useState<LocalAudio | null>(null);
   const [audioStartOffset, setAudioStartOffset] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -106,6 +118,10 @@ export default function App() {
   const [pickError, setPickError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [youtubeDownload, setYoutubeDownload] = useState(false);
+  const [capture, setCapture] = useState<{ videoId: string; url: string; keepSelectedTrack: boolean } | null>(null);
+  const [youtubeBusy, setYoutubeBusy] = useState<string | null>(null);
+  const [youtubeError, setYoutubeError] = useState<string | null>(null);
 
   const stageRef = useRef<StageCaptureController | null>(null);
   const timeRef = useRef(INITIAL_TIME);
@@ -114,6 +130,7 @@ export default function App() {
   const searchReqIdRef = useRef(0);
   const browseReqIdRef = useRef(0);
   const selectReqIdRef = useRef(0);
+  const youtubeReqIdRef = useRef(0);
   const frameElRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<FrameRect | null>(null);
   const artistReleasesCacheRef = useRef<Map<string, { albums: AlbumResult[]; singles: AlbumResult[] }>>(
@@ -172,6 +189,23 @@ export default function App() {
     [effectiveAudioDuration, playDuration],
   );
 
+  // The music can never outlast the loaded audio (e.g. full song -> 30 s preview)
+  const maxPlayDuration = Math.max(
+    MIN_PLAY_DURATION,
+    Math.min(MAX_PLAY_DURATION, Math.floor(effectiveAudioDuration)),
+  );
+  useEffect(() => {
+    if (playDuration > maxPlayDuration) setPlayDuration(maxPlayDuration);
+  }, [playDuration, maxPlayDuration]);
+
+  // A shorter video can leave the playhead past its end
+  useEffect(() => {
+    if (timeRef.current > markers.totalDuration) {
+      timeRef.current = 0;
+      setDisplayTime(0);
+    }
+  }, [markers.totalDuration]);
+
   // Clamp audio start offset whenever duration or playDuration shrinks available headroom
   useEffect(() => {
     if (audioStartOffset > maxAudioStartOffset) {
@@ -204,6 +238,11 @@ export default function App() {
           setCanEditTavilyToken(Boolean(d.editable));
         }
       })
+      .catch(() => {});
+    // Only a local server with yt-dlp can download: anywhere else the browser records the video
+    void fetch('/api/youtube-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { available?: boolean } | null) => setYoutubeDownload(Boolean(d?.available)))
       .catch(() => {});
   }, []);
 
@@ -530,9 +569,157 @@ export default function App() {
     return true;
   }, []);
 
+  /** Another song or audio was chosen: a download still running must not replace it. */
+  const dropYoutubeDownload = () => {
+    youtubeReqIdRef.current++;
+    setYoutubeBusy(null);
+    setYoutubeError(null);
+  };
+
+  const applyDetectedTrack = async (detected: TrackResult) => {
+    setSelectedTrack(detected);
+    setDetectedVariants([]);
+    replaceExportProgress(IDLE_EXPORT);
+    const seed = seedFor(detected);
+    const reqId = ++selectReqIdRef.current;
+    // The lookup of the previous record no longer clears this by itself
+    setLoadingVinylInfo(false);
+    if (detected.coverUrl && !(await loadTrackLook(detected, seed, reqId))) return;
+    timeRef.current = 0;
+    setDisplayTime(0);
+    setIsPlaying(true);
+    if (detected.artist) void runVinylLookup(detected, seed);
+  };
+
+  const handleOpenCapture = (opts: YoutubeFetchOptions) => {
+    const videoId = opts.url && youtubeVideoId(opts.url);
+    if (!opts.url || !videoId) {
+      setYoutubeError('Ese enlace no es de un vídeo de YouTube.');
+      return;
+    }
+    setYoutubeError(null);
+    // The turntable would end up in the recording
+    setIsPlaying(false);
+    audioRef.current?.stopMusic();
+    setCapture({ videoId, url: opts.url, keepSelectedTrack: Boolean(opts.keepSelectedTrack) });
+  };
+
+  const handleCaptured = async (audio: CapturedAudio) => {
+    if (!capture) return;
+    const { url, videoId, keepSelectedTrack } = capture;
+    setCapture(null);
+    revokeLocalBlobUrl();
+    const blobUrl = URL.createObjectURL(audio.blob);
+    localBlobUrlRef.current = blobUrl;
+    const name = audio.title || 'Audio de YouTube';
+    setLocalAudio({ url: blobUrl, name, durationSec: audio.durationSec, fromYoutube: true, youtubeUrl: url });
+    setAudioStartOffset(0);
+    if (audio.durationSec <= 140) setPlayDuration(Math.max(MIN_PLAY_DURATION, Math.floor(audio.durationSec)));
+    replaceExportProgress(IDLE_EXPORT);
+    audioRef.current?.resetTriggers();
+    setSearchOpen(false);
+    setSearchFocused(false);
+
+    if (keepSelectedTrack) {
+      timeRef.current = 0;
+      setDisplayTime(0);
+      setIsPlaying(true);
+      return;
+    }
+    const selectId = selectReqIdRef.current;
+    let detected: TrackResult | null = null;
+    try {
+      const res = await fetch('/api/identify-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: name, durationSec: audio.videoDurationSec, tags: {} }),
+      });
+      if (res.ok) detected = ((await res.json()) as { detectedTrack?: TrackResult | null }).detectedTrack ?? null;
+    } catch {
+      // The recording is still usable without knowing the song
+    }
+    if (selectId !== selectReqIdRef.current || localBlobUrlRef.current !== blobUrl) return;
+    await applyDetectedTrack(
+      detected ?? {
+        id: `local-${videoId}`,
+        title: name,
+        artist: '',
+        album: name,
+        coverUrl: '',
+        previewUrl: '',
+        source: 'local',
+      },
+    );
+  };
+
+  const handleFetchYoutube = async (key: string, opts: YoutubeFetchOptions) => {
+    audioRef.current?.unlock();
+    const reqId = ++youtubeReqIdRef.current;
+    setYoutubeBusy(key);
+    setYoutubeError(null);
+    try {
+      const res = await fetch('/api/youtube-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: opts.url,
+          query: opts.query,
+          startSec: opts.startSec,
+          endSec: opts.endSec,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        filename?: string;
+        durationSec?: number;
+        youtubeTitle?: string;
+        youtubeUrl?: string;
+        detectedTrack?: TrackResult | null;
+        error?: string;
+      };
+      if (reqId !== youtubeReqIdRef.current) return;
+      if (!res.ok || !data.url) {
+        setYoutubeError(data.error || 'No se pudo extraer el audio de YouTube.');
+        return;
+      }
+
+      const durationSec = data.durationSec && data.durationSec > 1 ? data.durationSec : 180;
+      revokeLocalBlobUrl();
+      setLocalAudio({
+        url: data.url,
+        name: data.youtubeTitle || data.filename || 'Audio de YouTube',
+        durationSec,
+        fromYoutube: true,
+        youtubeUrl: opts.url ?? data.youtubeUrl,
+      });
+      setAudioStartOffset(0);
+      // A trimmed fragment is meant to be heard whole
+      if ((opts.startSec !== undefined || opts.endSec !== undefined) && durationSec <= 140) {
+        setPlayDuration(Math.max(MIN_PLAY_DURATION, Math.floor(durationSec)));
+      }
+      audioRef.current?.resetTriggers();
+      setSearchOpen(false);
+      setSearchFocused(false);
+
+      if (!opts.keepSelectedTrack && data.detectedTrack) {
+        await applyDetectedTrack(data.detectedTrack);
+      } else {
+        replaceExportProgress(IDLE_EXPORT);
+        timeRef.current = 0;
+        setDisplayTime(0);
+        setIsPlaying(true);
+      }
+    } catch {
+      if (reqId === youtubeReqIdRef.current) setYoutubeError('Error de red extrayendo el audio de YouTube.');
+    } finally {
+      if (reqId === youtubeReqIdRef.current) setYoutubeBusy(null);
+    }
+  };
+
   const handleUploadLocalAudio = async (file: File): Promise<{ ok: boolean; error?: string }> => {
     try {
       audioRef.current?.unlock();
+      dropYoutubeDownload();
       revokeLocalBlobUrl();
       const blobUrl = URL.createObjectURL(file);
       localBlobUrlRef.current = blobUrl;
@@ -563,22 +750,7 @@ export default function App() {
         if (res.ok) {
           const data = (await res.json()) as { detectedTrack?: TrackResult | null };
           const detected = data.detectedTrack;
-          if (detected) {
-            setSelectedTrack(detected);
-            setDetectedVariants([]);
-            replaceExportProgress(IDLE_EXPORT);
-            const seed = seedFor(detected);
-            const reqId = ++selectReqIdRef.current;
-            if (detected.coverUrl && !(await loadTrackLook(detected, seed, reqId))) {
-              return { ok: true };
-            }
-            timeRef.current = 0;
-            setDisplayTime(0);
-            setIsPlaying(true);
-            if (detected.artist) {
-              void runVinylLookup(detected, seed);
-            }
-          }
+          if (detected) await applyDetectedTrack(detected);
         }
       } catch {
         // Keep local audio loaded even if metadata identification is offline
@@ -591,6 +763,7 @@ export default function App() {
   };
 
   const handleClearLocalAudio = () => {
+    dropYoutubeDownload();
     revokeLocalBlobUrl();
     setLocalAudio(null);
     setAudioStartOffset(0);
@@ -602,6 +775,7 @@ export default function App() {
 
   const handleSelectTrack = async (track: TrackResult) => {
     audioRef.current?.unlock();
+    dropYoutubeDownload();
     revokeLocalBlobUrl();
     setSelectedTrack(track);
     setLocalAudio(null);
@@ -895,6 +1069,17 @@ export default function App() {
   }
 
   const patchScene = (patch: Partial<SceneConfig>) => setSceneConfig((prev) => ({ ...prev, ...patch }));
+  const youtubeMode = youtubeDownload ? 'download' : canCaptureTabAudio() ? 'capture' : 'none';
+  const youtube: YoutubeProps = {
+    mode: youtubeMode,
+    busy: youtubeBusy,
+    error: youtubeError,
+    loadedUrl: localAudio?.youtubeUrl,
+    onFetch: (key, opts) => {
+      if (youtubeMode === 'capture') handleOpenCapture(opts);
+      else void handleFetchYoutube(key, opts);
+    },
+  };
   const title = selectedTrack ? cleanTitle(selectedTrack.title) : (localAudio?.name ?? '');
 
   return (
@@ -987,6 +1172,7 @@ export default function App() {
             onUpload={handleUpload}
             uploading={uploading}
             uploadError={uploadError}
+            youtube={youtube}
             onClose={searchExpanded ? closeSearch : undefined}
           />
         ) : (
@@ -1045,30 +1231,51 @@ export default function App() {
                     sceneConfig={sceneConfig}
                     onSceneConfigChange={patchScene}
                     playDuration={playDuration}
-                    onPlayDurationChange={(sec) => {
-                      setPlayDuration(sec);
-                      if (timeRef.current > sec + NON_MUSIC_DURATION) {
-                        timeRef.current = 0;
-                        setDisplayTime(0);
-                      }
-                    }}
+                    maxPlayDuration={maxPlayDuration}
+                    onPlayDurationChange={setPlayDuration}
                     totalDuration={markers.totalDuration}
                     audioStartOffset={audioStartOffset}
                     maxAudioStartOffset={maxAudioStartOffset}
                     onAudioStartOffsetChange={setAudioStartOffset}
                     localAudio={localAudio}
+                    isPlaying={isPlaying}
+                    onPauseTurntable={() => setIsPlaying(false)}
+                    onPreviewOnTurntable={() => {
+                      audioRef.current?.unlock();
+                      audioRef.current?.resetTriggers();
+                      handleScrub(markers.needleDropTime);
+                      setIsPlaying(true);
+                    }}
                     onUpload={handleUpload}
                     onClearLocalAudio={handleClearLocalAudio}
                     uploading={uploading}
                     uploadError={uploadError}
+                    youtube={youtube}
+                    youtubeQuery={
+                      selectedTrack && selectedTrack.source !== 'local'
+                        ? `${selectedTrack.artist} - ${selectedTrack.title}`
+                        : ''
+                    }
                   />
                 )}
               </div>
             </fieldset>
-            <ExportDock progress={exportProgress} onExport={() => void handleExport()} onCancel={handleCancelExport} />
+            <ExportDock
+              progress={exportProgress}
+              onExport={() => void handleExport()}
+              onCancel={handleCancelExport}
+              waiting={youtubeBusy ? 'Descargando el audio' : undefined}
+            />
           </>
         )}
       </aside>
+      {capture && (
+        <YoutubeCapture
+          videoId={capture.videoId}
+          onDone={(audio) => void handleCaptured(audio)}
+          onClose={() => setCapture(null)}
+        />
+      )}
     </div>
   );
 }

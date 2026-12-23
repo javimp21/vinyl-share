@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import type { RigState, TimelineMarkers } from '../types';
-import { formatClock } from './panel/VideoTab';
+import { formatClock } from '../lib/clock';
 
 const PHASE_LABELS: Record<RigState['phase'], string> = {
   entering: 'Llega el disco',

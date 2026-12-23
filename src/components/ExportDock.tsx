@@ -6,10 +6,12 @@ interface ExportDockProps {
   progress: ExportProgress;
   onExport: () => void;
   onCancel: () => void;
+  /** Why a video cannot be created right now, shown on the button. */
+  waiting?: string;
 }
 
 /** The one action that is always in reach: create the video, watch it render, take it away. */
-export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCancel }) => {
+export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCancel, waiting }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [shareError, setShareError] = useState(false);
   const { status, url, blob } = progress;
@@ -66,8 +68,8 @@ export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCa
           </button>
         </div>
       ) : (
-        <button type="button" className="btn btn-solid btn-big" onClick={onExport}>
-          Crear vídeo
+        <button type="button" className="btn btn-solid btn-big" onClick={onExport} disabled={Boolean(waiting)}>
+          {waiting || 'Crear vídeo'}
         </button>
       )}
 
@@ -90,6 +92,7 @@ export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCa
           <div className="result-body">
             <video src={url} controls playsInline autoPlay loop />
             <div className="result-actions">
+              {progress.note && <p className="note">{progress.note}</p>}
               {shareFile && (
                 <button type="button" className="btn btn-solid btn-big" onClick={() => void share()}>
                   <Share size={18} aria-hidden="true" /> Compartir

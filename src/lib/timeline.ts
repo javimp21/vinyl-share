@@ -76,9 +76,20 @@ const PLACE_END_TIME = 2.55;
 const BUTTON_PRESS_TIME = 3.85;
 const NEEDLE_DROP_TIME = 6.05;
 export const RETURN_TAIL_DURATION = 3.2;
+export const MIN_PLAY_DURATION = 6;
+export const MAX_PLAY_DURATION = 600;
 
-/** Everything in the video that is not music: intro + placing + tonearm return. */
-export const NON_MUSIC_DURATION = INTRO_TIME + NEEDLE_DROP_TIME + RETURN_TAIL_DURATION;
+// Fraction of the groove span (lead-in -> inner groove) the stylus travels for a clip.
+// Short clips creep gently (~12-15%); full songs (180s+) sweep ~85% of the record side.
+function grooveSweepFraction(playDuration: number): number {
+  const minFrac = 0.12;
+  const maxFrac = 0.85;
+  const k = clamp01((playDuration - 15) / (180 - 15));
+  // Ease so mid-length clips progress naturally rather than linearly
+  const shaped = 1 - Math.pow(1 - k, 1.6);
+  const shortBoost = playDuration < 15 ? (playDuration / 15) : 1;
+  return (minFrac + (maxFrac - minFrac) * shaped) * shortBoost;
+}
 
 // Lights go down as the hands bring the record, then its color floods the room on needle drop.
 // The video starts and ends fully lit: good thumbnail, and the loop has no visible seam.
@@ -88,7 +99,7 @@ const FLOOD_DELAY = 0.12;
 const FLOOD_DURATION = 2.1;
 
 export function getTimelineMarkers(cfg: TimelineConfig): TimelineMarkers {
-  const playDuration = Math.max(6, Math.min(26, cfg.playDuration || 14));
+  const playDuration = Math.max(MIN_PLAY_DURATION, Math.min(MAX_PLAY_DURATION, cfg.playDuration || 14));
   const needleLiftTime = INTRO_TIME + NEEDLE_DROP_TIME + playDuration;
   return {
     placeEndTime: INTRO_TIME + PLACE_END_TIME,
@@ -322,7 +333,9 @@ export function computeRigState(
     }
   }
 
-  // 4. Automatic tonearm choreography (stays locked cleanly on outer groove during playback)
+  // 4. Automatic tonearm choreography (tracks slowly inward across the groove during playback)
+  const playSpan = m.needleLiftTime - NEEDLE_DROP_TIME;
+  const yawAtLift = lerp(ARM_YAW_LEAD_IN, ARM_YAW_INNER, grooveSweepFraction(playSpan));
   let armYaw = ARM_YAW_REST;
   let armLift = 0;
 
@@ -335,13 +348,17 @@ export function computeRigState(
     armYaw = ARM_YAW_LEAD_IN;
     armLift = 0.088 * (1 - smootherstep(seg(t, 5.55, NEEDLE_DROP_TIME)));
   } else if (t >= NEEDLE_DROP_TIME && t < m.needleLiftTime) {
-    armYaw = ARM_YAW_LEAD_IN;
+    // Constant groove pitch => near-linear inward travel; tiny ease-in avoids a velocity kink at drop
+    const u = seg(t, NEEDLE_DROP_TIME, m.needleLiftTime);
+    const easeIn = Math.min(1, playSpan / 2.5);
+    const raw = u < 0.04 ? lerp(u, (u * u) / 0.08, easeIn) : u - 0.02 * easeIn;
+    armYaw = lerp(ARM_YAW_LEAD_IN, yawAtLift, clamp01(raw / (1 - 0.02 * easeIn)));
     armLift = 0;
   } else if (t >= m.needleLiftTime && t < m.needleLiftTime + 0.45) {
-    armYaw = ARM_YAW_LEAD_IN;
+    armYaw = yawAtLift;
     armLift = 0.09 * smoothstep(seg(t, m.needleLiftTime, m.needleLiftTime + 0.45));
   } else if (t >= m.needleLiftTime + 0.45 && t < m.needleLiftTime + 1.85) {
-    armYaw = lerp(ARM_YAW_LEAD_IN, ARM_YAW_REST, smootherstep(seg(t, m.needleLiftTime + 0.45, m.needleLiftTime + 1.85)));
+    armYaw = lerp(yawAtLift, ARM_YAW_REST, smootherstep(seg(t, m.needleLiftTime + 0.45, m.needleLiftTime + 1.85)));
     armLift = 0.09;
   } else if (t >= m.needleLiftTime + 1.85 && t < m.needleLiftTime + 2.35) {
     armYaw = ARM_YAW_REST;

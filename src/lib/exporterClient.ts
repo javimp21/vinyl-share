@@ -100,6 +100,35 @@ async function pickSupportedAudioConfig(sampleRate: number): Promise<AudioEncode
   return null;
 }
 
+const OPUS_CONFIG: AudioEncoderConfig = {
+  codec: 'opus',
+  sampleRate: 48000,
+  numberOfChannels: 2,
+  bitrate: 160_000,
+};
+
+async function supportsOpus(): Promise<boolean> {
+  try {
+    return Boolean((await AudioEncoder.isConfigSupported(OPUS_CONFIG)).supported);
+  } catch {
+    return false;
+  }
+}
+
+/** The local server cannot read a blob URL, so audio that lives in the page is sent to it first. */
+async function shareBlobWithServer(audioUrl: string | null): Promise<string | null> {
+  if (!audioUrl?.startsWith('blob:')) return audioUrl;
+  const blob = await (await fetch(audioUrl)).blob();
+  const res = await fetch('/api/upload-audio', {
+    method: 'POST',
+    headers: { 'Content-Type': blob.type.startsWith('audio/') ? blob.type : 'application/octet-stream' },
+    body: blob,
+  });
+  const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+  if (!res.ok || !data.url) throw new Error(data.error || 'No se pudo enviar el audio al servidor local.');
+  return data.url;
+}
+
 async function waitQueueBelow(
   getSize: () => number,
   maxSize: number,
@@ -117,25 +146,27 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
   const fps = opts.fps ?? 30;
   const width = 1080;
   const height = opts.aspect === 'portrait' ? 1350 : 1080;
-  const sampleRate = 44100;
   const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
   const totalFrames = Math.ceil(markers.totalDuration * fps);
   const filename = makeExportFilename(opts.track);
 
   opts.onProgress({
     status: 'preparing',
-    message: 'Preparando codificador H.264 + AAC...',
+    message: 'Preparando codificadores...',
     frame: 0,
     totalFrames,
   });
 
   const videoConfig = await pickSupportedVideoConfig(width, height, fps);
-  const audioConfig = await pickSupportedAudioConfig(sampleRate);
+  // Chromium on Linux has no AAC encoder: Opus keeps the export inside the browser
+  const aacConfig = await pickSupportedAudioConfig(44100);
+  const audioConfig = aacConfig ?? ((await supportsOpus()) ? OPUS_CONFIG : null);
   if (!videoConfig || !audioConfig) {
     throw new Error(
       'Tu navegador no pudo inicializar H.264/AAC con WebCodecs. Prueba en Safari (iOS 26+) o Chrome actualizado.',
     );
   }
+  const sampleRate = audioConfig.sampleRate;
 
   let encoderError: Error | null = null;
   let videoEncoder: VideoEncoder | null = null;
@@ -169,7 +200,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     const muxer = new Muxer({
       target,
       video: { codec: 'avc', width, height },
-      audio: { codec: 'aac', numberOfChannels: 2, sampleRate },
+      audio: { codec: aacConfig ? 'aac' : 'opus', numberOfChannels: 2, sampleRate },
       fastStart: 'in-memory',
       firstTimestampBehavior: 'offset',
     });
@@ -228,7 +259,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
 
     opts.onProgress({
       status: 'encoding',
-      message: 'Empaquetando MP4 H.264 + AAC...',
+      message: 'Empaquetando MP4...',
       frame: totalFrames,
       totalFrames,
     });
@@ -278,6 +309,9 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
       blob,
       filename,
       sizeBytes: blob.size,
+      note: aacConfig
+        ? undefined
+        : 'Este navegador no puede crear audio AAC, así que el vídeo lleva Opus y X podría no aceptarlo. Para publicarlo, créalo con Chrome o Edge en Windows o Mac.',
     });
   } finally {
     if (beganExport) {
@@ -316,6 +350,8 @@ async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
     frame: 0,
     totalFrames,
   });
+
+  const audioUrl = await shareBlobWithServer(opts.audioUrlOverride ?? opts.track?.previewUrl ?? null);
 
   const ws = new WebSocket(wsUrl);
   ws.binaryType = 'arraybuffer';
@@ -382,7 +418,7 @@ async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
         height,
         fps,
         totalFrames,
-        audioUrl: opts.audioUrlOverride ?? opts.track?.previewUrl ?? null,
+        audioUrl,
         audioStartOffset: opts.audioStartOffset,
         playDuration: opts.playDuration,
         buttonPressTime: markers.buttonPressTime,
@@ -463,7 +499,9 @@ export async function runDeterministicMp4Export(opts: RunExportOptions): Promise
   const totalFrames = Math.ceil(markers.totalDuration * fps);
 
   try {
-    if (hasFullWebCodecs()) {
+    const needsLocalAac =
+      opts.useLocalFfmpegFallback && hasFullWebCodecs() && !(await pickSupportedAudioConfig(44100));
+    if (hasFullWebCodecs() && !needsLocalAac) {
       await runBrowserWebCodecsExport(opts);
       return;
     }

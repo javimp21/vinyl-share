@@ -847,6 +847,126 @@ input::placeholder {
   background: var(--surface);
 }
 
+/* ---------- YouTube and moment picker ---------- */
+
+.yt-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.yt-row .row {
+  flex: 1;
+  width: auto;
+  margin-right: 0;
+}
+
+.row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.row[aria-busy='true']:disabled {
+  opacity: 1;
+}
+
+.row > img.yt-thumb {
+  width: 80px;
+  height: 45px;
+}
+
+.yt-form .yt-query {
+  flex-basis: 100%;
+}
+
+.yt-form input {
+  flex-basis: 90px;
+}
+
+.moment-track {
+  position: relative;
+  height: 44px;
+  overflow: hidden;
+  border-radius: var(--r);
+  background: var(--track);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.moment-track.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.moment-window {
+  position: absolute;
+  inset-block: 0;
+  min-width: 4px;
+  background: var(--ink);
+  pointer-events: none;
+}
+
+.moment-playhead {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--room);
+  pointer-events: none;
+}
+
+.moment-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.moment-controls .btn {
+  padding-inline: 14px;
+}
+
+.capture .result-body {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+}
+
+.capture-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.capture-head h2 {
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.capture-player {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--r);
+  background: #000;
+}
+
+.capture-player[hidden] {
+  display: none;
+}
+
+.capture-player iframe {
+  display: block;
+  border: 0;
+}
+
+.capture-range {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* ---------- Search ---------- */
 
 .search {
@@ -951,7 +1071,8 @@ input::placeholder {
   box-shadow: inset 0 0 0 1.5px var(--line);
 }
 
-.chips button[aria-checked='true'] {
+.chips button[aria-checked='true'],
+.chips button[aria-pressed='true'] {
   background: var(--ink);
   color: var(--room);
 }

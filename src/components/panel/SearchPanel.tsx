@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, FileAudio, Search, User, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, FileAudio, Search, User, X, Youtube } from 'lucide-react';
 import type { AlbumResult, ArtistResult, SearchBrowseView, TrackResult, VinylPattern } from '../../types';
 import { DiscButton, Spinner } from './controls';
+import { isYoutubeUrl, YoutubeResults, type YoutubeProps } from './youtube';
 
 export interface QuickPick {
   query: string;
@@ -19,7 +20,7 @@ export const QUICK_PICKS: QuickPick[] = [
   { query: 'Kendrick Lamar HUMBLE', title: 'HUMBLE.', artist: 'Kendrick Lamar', pattern: 'solid', colors: ['#c4252b', '#7d1217', '#f0e6dc'] },
 ];
 
-type Filter = 'all' | 'tracks' | 'artists' | 'albums';
+type Filter = 'all' | 'tracks' | 'artists' | 'albums' | 'youtube';
 
 interface SearchPanelProps {
   query: string;
@@ -44,6 +45,7 @@ interface SearchPanelProps {
   onUpload: (file: File) => void;
   uploading: boolean;
   uploadError: string | null;
+  youtube: YoutubeProps;
   /** Shown once there is a song to go back to, or when the panel covers the stage. */
   onClose?: () => void;
   welcome: boolean;
@@ -140,6 +142,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
     onUpload,
     uploading,
     uploadError,
+    youtube,
     onClose,
     welcome,
   } = props;
@@ -148,14 +151,20 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const hasResults = results.length > 0 || artists.length > 0 || albums.length > 0;
-  const idle = browseView.kind === 'search' && !hasResults && !hasSearched && !searching;
+  // A pasted link has nothing to look up in the catalog
+  const showYoutube =
+    browseView.kind === 'search' &&
+    query.trim() !== '' &&
+    (filter === 'youtube' || isYoutubeUrl(query));
+  const activeFilter: Filter = showYoutube ? 'youtube' : filter === 'youtube' ? 'all' : filter;
+  const idle = browseView.kind === 'search' && !hasResults && !hasSearched && !searching && !showYoutube;
 
   const topArtists = artists.filter((a) => a.strongMatch).slice(0, 2);
   const topAlbums = albums.filter((a) => a.strongMatch).slice(0, 2);
   const shown = {
-    artists: filter === 'all' ? topArtists : filter === 'artists' ? artists : [],
-    albums: filter === 'all' ? topAlbums : filter === 'albums' ? albums : [],
-    tracks: filter === 'all' || filter === 'tracks' ? results : [],
+    artists: activeFilter === 'all' ? topArtists : activeFilter === 'artists' ? artists : [],
+    albums: activeFilter === 'all' ? topAlbums : activeFilter === 'albums' ? albums : [],
+    tracks: activeFilter === 'all' || activeFilter === 'tracks' ? results : [],
   };
   const shownCount = shown.artists.length + shown.albums.length + shown.tracks.length;
 
@@ -184,12 +193,13 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
             type="search"
             enterKeyHint="search"
             autoComplete="off"
-            placeholder="Canción, artista o álbum"
+            placeholder={youtube.mode !== 'none' ? 'Canción, artista o enlace' : 'Canción, artista o álbum'}
             aria-label="Buscar canción, artista o álbum"
             value={query}
             onFocus={onFocus}
             onChange={(e) => {
-              setFilter('all');
+              // Keep looking at videos while the search is refined
+              if (filter !== 'youtube' || !e.target.value.trim()) setFilter('all');
               onQueryChange(e.target.value);
             }}
           />
@@ -228,15 +238,22 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
           </>
         )}
 
-        {browseView.kind === 'search' && error && <p className="error">{error}</p>}
+        {browseView.kind === 'search' && !showYoutube && error && <p className="error">{error}</p>}
 
-        {browseView.kind === 'search' && hasSearched && !searching && !error && !hasResults && (
-          <p className="empty">
-            No hay nada con audio para «{query.trim()}». Prueba con el nombre del artista o sube tu archivo.
-          </p>
+        {browseView.kind === 'search' && hasSearched && !searching && !error && !hasResults && !showYoutube && (
+          <>
+            <p className="empty">
+              No hay nada con audio para «{query.trim()}». Prueba con el nombre del artista o sube tu archivo.
+            </p>
+            {youtube.mode !== 'none' && (
+              <button type="button" className="btn" onClick={() => setFilter('youtube')}>
+                <Youtube size={18} aria-hidden="true" /> Buscar en YouTube
+              </button>
+            )}
+          </>
         )}
 
-        {browseView.kind === 'search' && hasResults && (
+        {browseView.kind === 'search' && (hasResults || showYoutube) && (
           <>
             <div className="chips" role="radiogroup" aria-label="Filtrar resultados">
               {(
@@ -245,25 +262,33 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
                   ['tracks', 'Canciones'],
                   ['artists', 'Artistas'],
                   ['albums', 'Álbumes'],
+                  ['youtube', 'YouTube'],
                 ] as Array<[Filter, string]>
               ).map(([val, text]) => (
-                <button key={val} type="button" role="radio" aria-checked={filter === val} onClick={() => setFilter(val)}>
+                <button key={val} type="button" role="radio" aria-checked={activeFilter === val} onClick={() => setFilter(val)}>
                   {text}
                 </button>
               ))}
             </div>
-            <div className="rows">
-              {shown.artists.map((a) => (
-                <ArtistRow key={a.id} artist={a} onClick={() => onOpenArtist(a)} />
-              ))}
-              {shown.albums.map((a) => (
-                <AlbumRow key={a.id} album={a} onClick={() => onOpenAlbum(a)} />
-              ))}
-              {shown.tracks.map((t) => (
-                <TrackRow key={t.id} track={t} selected={t.id === selectedTrackId} onClick={() => onSelectTrack(t)} />
-              ))}
-              {shownCount === 0 && <p className="empty">Nada en esta categoría. Mira en «Todo».</p>}
-            </div>
+            {showYoutube ? (
+              <>
+                <YoutubeResults query={query} limit={6} yt={youtube} />
+                {youtube.error && <p className="error">{youtube.error}</p>}
+              </>
+            ) : (
+              <div className="rows">
+                {shown.artists.map((a) => (
+                  <ArtistRow key={a.id} artist={a} onClick={() => onOpenArtist(a)} />
+                ))}
+                {shown.albums.map((a) => (
+                  <AlbumRow key={a.id} album={a} onClick={() => onOpenAlbum(a)} />
+                ))}
+                {shown.tracks.map((t) => (
+                  <TrackRow key={t.id} track={t} selected={t.id === selectedTrackId} onClick={() => onSelectTrack(t)} />
+                ))}
+                {shownCount === 0 && <p className="empty">Nada en esta categoría. Mira en «Todo».</p>}
+              </div>
+            )}
           </>
         )}
 

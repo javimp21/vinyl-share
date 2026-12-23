@@ -1,43 +1,64 @@
 import React, { useRef } from 'react';
 import { FileAudio, X } from 'lucide-react';
 import type { AspectPreset, SceneConfig } from '../../types';
+import { formatClock } from '../../lib/clock';
+import { MIN_PLAY_DURATION } from '../../lib/timeline';
+import { AudioMomentSelector } from '../AudioMomentSelector';
 import { Slider, Spinner, Switch } from './controls';
+import { YoutubeFinder, YoutubeForm, YoutubeResults, type YoutubeProps } from './youtube';
 
 export interface VideoTabProps {
   sceneConfig: SceneConfig;
   onSceneConfigChange: (patch: Partial<SceneConfig>) => void;
   playDuration: number;
+  maxPlayDuration: number;
   onPlayDurationChange: (sec: number) => void;
   totalDuration: number;
   audioStartOffset: number;
   maxAudioStartOffset: number;
   onAudioStartOffsetChange: (sec: number) => void;
-  localAudio: { name: string; durationSec: number } | null;
+  localAudio: { url: string; name: string; durationSec: number; fromYoutube?: boolean } | null;
+  isPlaying: boolean;
+  onPauseTurntable: () => void;
+  onPreviewOnTurntable: () => void;
   onUpload: (file: File) => void;
   onClearLocalAudio: () => void;
   uploading: boolean;
   uploadError: string | null;
+  youtube: YoutubeProps;
+  /** Search for the record on the deck. Empty when there is nothing to look up. */
+  youtubeQuery: string;
 }
 
-export function formatClock(sec: number): string {
-  const s = Math.max(0, Math.floor(sec + 0.001));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
+const DURATION_PRESETS: Array<[number, string]> = [
+  [15, '15 s'],
+  [30, '30 s'],
+  [60, '1:00'],
+  [140, '2:20'],
+];
+
+const formatLength = (sec: number) => (sec < 60 ? `${Math.round(sec)} s` : formatClock(Math.round(sec)));
 
 export const VideoTab: React.FC<VideoTabProps> = ({
   sceneConfig,
   onSceneConfigChange,
   playDuration,
+  maxPlayDuration,
   onPlayDurationChange,
   totalDuration,
   audioStartOffset,
   maxAudioStartOffset,
   onAudioStartOffsetChange,
   localAudio,
+  isPlaying,
+  onPauseTurntable,
+  onPreviewOnTurntable,
   onUpload,
   onClearLocalAudio,
   uploading,
   uploadError,
+  youtube,
+  youtubeQuery,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   return (
@@ -77,22 +98,60 @@ export const VideoTab: React.FC<VideoTabProps> = ({
         />
       </div>
 
-      <Slider
-        label="Música"
-        value={playDuration}
-        min={8}
-        max={24}
-        display={`${playDuration} s de ${Math.round(totalDuration)} s de vídeo`}
-        onChange={onPlayDurationChange}
-      />
-      <Slider
-        label="Empieza en"
-        value={Math.min(audioStartOffset, maxAudioStartOffset)}
-        min={0}
-        max={maxAudioStartOffset}
-        display={formatClock(audioStartOffset)}
-        onChange={onAudioStartOffsetChange}
-      />
+      <section className="field">
+        <Slider
+          label="Música"
+          value={playDuration}
+          min={MIN_PLAY_DURATION}
+          max={maxPlayDuration}
+          display={`${formatLength(playDuration)} de ${formatLength(totalDuration)} de vídeo`}
+          onChange={onPlayDurationChange}
+        />
+        <div className="chips" role="group" aria-label="Duraciones habituales">
+          {DURATION_PRESETS.filter(([sec]) => sec < maxPlayDuration).map(([sec, text]) => (
+            <button key={sec} type="button" aria-pressed={playDuration === sec} onClick={() => onPlayDurationChange(sec)}>
+              {text}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-pressed={playDuration === maxPlayDuration}
+            onClick={() => {
+              onPlayDurationChange(maxPlayDuration);
+              onAudioStartOffsetChange(0);
+            }}
+          >
+            Todo, {formatLength(maxPlayDuration)}
+          </button>
+        </div>
+        {totalDuration > 140 && (
+          <p className="note">
+            El vídeo pasa de 2:20, el límite estándar de X, y tardará más en crearse.
+          </p>
+        )}
+      </section>
+      {localAudio ? (
+        <AudioMomentSelector
+          audioUrl={localAudio.url}
+          durationSec={localAudio.durationSec}
+          startOffset={audioStartOffset}
+          maxStartOffset={maxAudioStartOffset}
+          playDuration={playDuration}
+          isTurntablePlaying={isPlaying}
+          onStartOffsetChange={onAudioStartOffsetChange}
+          onPauseTurntable={onPauseTurntable}
+          onPreviewOnTurntable={onPreviewOnTurntable}
+        />
+      ) : (
+        <Slider
+          label="Empieza en"
+          value={Math.min(audioStartOffset, maxAudioStartOffset)}
+          min={0}
+          max={maxAudioStartOffset}
+          display={formatClock(audioStartOffset)}
+          onChange={onAudioStartOffsetChange}
+        />
+      )}
 
       <section className="field">
         {localAudio ? (
@@ -100,16 +159,17 @@ export const VideoTab: React.FC<VideoTabProps> = ({
             <FileAudio size={18} aria-hidden="true" />
             <span className="row-text">
               <b>{localAudio.name}</b>
-              <small>Archivo completo, {formatClock(localAudio.durationSec)}</small>
+              <small>{localAudio.fromYoutube ? 'Audio de YouTube' : 'Archivo completo'}, {formatClock(localAudio.durationSec)}</small>
             </span>
-            <button type="button" className="icon-btn" onClick={onClearLocalAudio} aria-label="Quitar el archivo">
+            <button type="button" className="icon-btn" onClick={onClearLocalAudio} aria-label="Quitar este audio">
               <X size={18} />
             </button>
           </div>
         ) : (
           <>
             <p className="note">
-              La preview solo trae unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.
+              La preview solo trae unos 30 s de la canción. Con tu archivo{youtube.mode !== 'none' && ' o un vídeo de YouTube'} puedes
+              elegir cualquier momento.
             </p>
             <input
               ref={fileRef}
@@ -129,6 +189,20 @@ export const VideoTab: React.FC<VideoTabProps> = ({
           </>
         )}
         {uploadError && <p className="error">{uploadError}</p>}
+      </section>
+
+      <section className="field">
+        <span className="field-label">Audio de YouTube</span>
+        {(youtubeQuery || youtube.mode === 'none') && (
+          <YoutubeResults query={youtubeQuery} limit={4} yt={youtube} keepSelectedTrack />
+        )}
+        {youtube.error && <p className="error">{youtube.error}</p>}
+        {youtube.mode !== 'none' && (
+          <details className="more">
+            <summary>{youtube.mode === 'download' ? 'Otro vídeo o solo un fragmento' : 'Otro vídeo'}</summary>
+            {youtube.mode === 'download' ? <YoutubeForm yt={youtube} /> : <YoutubeFinder yt={youtube} />}
+          </details>
+        )}
       </section>
     </>
   );
