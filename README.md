@@ -62,6 +62,16 @@ You can configure these either inside a local `.env` file (see `.env.example`) o
 
 No key is required to run the app, play previews, upload local audio, customize vinyl colors, or export MP4s.
 
+## iPhone App (beta)
+
+`ios/` is a small app with no dependencies that puts TV mode on a TV from an iPhone. Turn on Screen Mirroring and the TV shows only the turntable, full screen, while the phone keeps the buttons. It loads the published site in a single web view that moves between both screens, so the site has to be deployed first. Going back to the Home Screen or to another app may bring the plain mirror back.
+
+It needs iOS 17 or later, and Xcode 27 to build. Without a Mac, the `iPhone app` workflow in GitHub Actions builds it on every change. To send it to TestFlight:
+
+1. In App Store Connect, create an app with the bundle ID `io.github.javimp21.vinylshare` and a team API key with the Admin role.
+2. In the repository settings, create an environment called `testflight` with the secrets `ASC_KEY` (contents of the `.p8` file), `ASC_KEY_ID`, `ASC_ISSUER_ID` and `APPLE_TEAM_ID`.
+3. Run the workflow by hand on `main` with *Upload to TestFlight* checked.
+
 ## Attribution
 
 The rigged anatomical hand models in `public/models/` (`hand-left.glb`, `hand-right.glb`) are the MIT-licensed WebXR Input Profiles generic hand assets.

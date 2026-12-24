@@ -3,6 +3,7 @@ import { Disc3, Loader2, Maximize, Minimize, Pause, Play, SkipBack, SkipForward,
 import type { TvSession } from '../lib/useTvSession';
 import type { SpeakerProblem } from '../lib/spotify';
 import { cleanTitle } from '../lib/caption';
+import { isInApp, tellApp } from '../lib/nativeRemote';
 
 const PROBLEMS: Record<SpeakerProblem, string> = {
   login: 'Spotify ha cerrado la sesión. Vuelve a conectarte.',
@@ -89,63 +90,75 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
     else enterFullscreen();
   };
 
-  let message: React.ReactNode = null;
+  let text = '';
+  let action: { label: string; run: () => void } | null = null;
   if (problem) {
-    message = (
-      <>
-        <p>{PROBLEMS[problem]}</p>
-        {problem === 'login' ? (
-          <button type="button" className="btn btn-solid" onClick={onLogin}>
-            Conectar Spotify
-          </button>
-        ) : problem === 'network' ? (
-          <button type="button" className="btn btn-solid" onClick={onRetry}>
-            Reintentar
-          </button>
-        ) : null}
-      </>
-    );
+    text = PROBLEMS[problem];
+    if (problem === 'login') action = { label: 'Conectar Spotify', run: onLogin };
+    else if (problem === 'network') action = { label: 'Reintentar', run: onRetry };
   } else if (needsTap) {
-    message = (
-      <button type="button" className="btn btn-solid btn-big"
-        autoFocus
-        onClick={() => {
-          start();
-          enterFullscreen();
-        }}
-      >
-        Empezar
-      </button>
-    );
+    action = {
+      label: 'Empezar',
+      run: () => {
+        start();
+        enterFullscreen();
+      },
+    };
   } else if (!ready) {
-    message = (
-      <p>
-        <Loader2 size={20} className="spin" aria-hidden="true" /> Conectando con Spotify
-      </p>
-    );
+    text = 'Conectando con Spotify';
   } else if (!song) {
-    message = (
-      <>
-        <p>Pon una canción en Spotify y tráela aquí, o elige «Vinyl Share» en su lista de dispositivos.</p>
-        <button type="button" className="btn btn-solid" onClick={() => speaker.current?.bringMusic()}>
-          Traer la música
-        </button>
-      </>
-    );
+    text = 'Pon una canción en Spotify y tráela aquí, o elige «Vinyl Share» en su lista de dispositivos.';
+    action = { label: 'Traer la música', run: () => speaker.current?.bringMusic() };
   }
+  const hasMessage = Boolean(text || action);
+
+  const title = song ? cleanTitle(song.title) : '';
+  const artist = song?.artist ?? '';
+  const label = action?.label ?? '';
+  useEffect(() => {
+    tellApp({ title, artist, playing, message: text, action: label, sleeve: showSleeve, keepTitle });
+  }, [title, artist, playing, text, label, showSleeve, keepTitle]);
+  useEffect(() => () => tellApp(null), []);
+
+  useEffect(() => {
+    if (!isInApp) return;
+    window.vinylShareRemote = (button) => {
+      if (button === 'toggle') speaker.current?.togglePlay();
+      else if (button === 'next') speaker.current?.next();
+      else if (button === 'previous') speaker.current?.previous();
+      else if (button === 'sleeve') onToggleSleeve();
+      else if (button === 'title') setKeepTitle((k) => !k);
+      else action?.run();
+    };
+    return () => {
+      window.vinylShareRemote = undefined;
+    };
+  });
 
   return (
-    <div className="tv" data-awake={awake || Boolean(message) || undefined}>
-      {song && !message && (
+    <div className="tv" data-awake={awake || hasMessage || undefined}>
+      {song && !hasMessage && (
         <div className="tv-song" key={song.uri} data-keep={keepTitle || undefined}>
-          <h1>{cleanTitle(song.title)}</h1>
-          <p>{song.artist}</p>
+          <h1>{title}</h1>
+          <p>{artist}</p>
           <small>Suena en Spotify</small>
         </div>
       )}
-      {message && (
+      {hasMessage && (
         <div className="tv-message" role="status">
-          {message}
+          {text && (
+            <p>
+              {!ready && !problem && <Loader2 size={20} className="spin" aria-hidden="true" />} {text}
+            </p>
+          )}
+          {action && (
+            <button type="button" className={needsTap && !problem ? 'btn btn-solid btn-big' : 'btn btn-solid'} autoFocus={needsTap} onClick={action.run}>
+              {action.label}
+            </button>
+          )}
+          {isInApp && ready && !song && !problem && (
+            <small className="tv-hint">Para verlo en la tele, abre el Centro de control y pulsa «Duplicar pantalla».</small>
+          )}
         </div>
       )}
       <div className="tv-controls">

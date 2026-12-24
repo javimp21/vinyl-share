@@ -1,0 +1,63 @@
+name: iPhone app
+
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to TestFlight
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build without signing
+        working-directory: ios
+        run: >
+          xcodebuild build -project VinylShare.xcodeproj -scheme VinylShare
+          -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+
+  testflight:
+    if: github.event_name == 'workflow_dispatch' && inputs.upload && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 30
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v7
+      - name: Archive without signing
+        working-directory: ios
+        run: >
+          xcodebuild archive -project VinylShare.xcodeproj -scheme VinylShare
+          -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/VinylShare.xcarchive"
+          CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }}
+      # Apple signs it in the cloud: no certificate or profile to keep anywhere
+      - name: Sign and upload
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          key="$RUNNER_TEMP/key.p8"
+          options="$RUNNER_TEMP/export.plist"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$ASC_KEY" > "$key")
+          plutil -create xml1 "$options"
+          plutil -insert method -string app-store-connect "$options"
+          plutil -insert destination -string upload "$options"
+          plutil -insert signingStyle -string automatic "$options"
+          plutil -insert teamID -string "$APPLE_TEAM_ID" "$options"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/VinylShare.xcarchive" \
+            -exportOptionsPlist "$options" -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates \
+            -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"

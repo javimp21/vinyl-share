@@ -1216,6 +1216,16 @@ input::placeholder {
   color: var(--room);
 }
 
+/* On the TV nobody can touch the page: the iPhone app has the buttons */
+[data-screen='tv'] :is(.tv-controls, .tv-message .btn, .tv-hint) {
+  display: none;
+}
+
+.tv-hint {
+  font-size: 0.6em;
+  opacity: 0.75;
+}
+
 /* The name of the song shows up with the needle and then leaves the picture */
 .tv-song {
   position: absolute;

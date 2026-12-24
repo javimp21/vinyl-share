@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TrackResult, VinylConfig } from '../types';
 import { LiveDeck } from './liveDeck';
+import { isInApp } from './nativeRemote';
 import { buildVinylFromPalette, extractCoverPalette } from './palette';
 import { connectSpeaker, type Playback, type Speaker, type SpeakerProblem, type SpotifyTrack } from './spotify';
 import { fetchVinylSuggestion, seedFor, vinylFromSuggestion } from './vinylLook';
@@ -91,8 +92,9 @@ export function useTvSession(active: boolean): TvSession {
     setSong(null);
     setPlaying(false);
     setProblem(null);
-    // Coming straight from the Spotify login or from a bookmark nobody has touched the page yet
-    setNeedsTap(!(navigator.userActivation?.hasBeenActive ?? true));
+    // Coming straight from the Spotify login or from a bookmark nobody has touched the page yet.
+    // The iPhone app may play sound without a tap
+    setNeedsTap(!isInApp && !(navigator.userActivation?.hasBeenActive ?? true));
     deck.onLights = setLights;
 
     const onPlayback = (playback: Playback | null) => {
@@ -121,7 +123,7 @@ export function useTvSession(active: boolean): TvSession {
       (s) => {
         if (!alive) return s.disconnect();
         speaker.current = s;
-        if (navigator.userActivation?.hasBeenActive) s.unlock();
+        if (isInApp || navigator.userActivation?.hasBeenActive) s.unlock();
       },
       () => alive && setProblem('network'),
     );

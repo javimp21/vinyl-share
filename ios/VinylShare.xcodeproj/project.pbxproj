@@ -1,0 +1,176 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		56494E594C53484152450001 /* VinylShare.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VinylShare.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		56494E594C53484152450002 /* VinylShare */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = VinylShare;
+			sourceTree = "<group>";
+		};
+		56494E594C53484152450003 = {
+			isa = PBXGroup;
+			children = (
+				56494E594C53484152450002 /* VinylShare */,
+				56494E594C53484152450004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		56494E594C53484152450004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				56494E594C53484152450001 /* VinylShare.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		56494E594C53484152450005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		56494E594C53484152450006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		56494E594C53484152450007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		56494E594C53484152450008 /* VinylShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 56494E594C53484152450015;
+			buildPhases = (
+				56494E594C53484152450005 /* Sources */,
+				56494E594C53484152450006 /* Frameworks */,
+				56494E594C53484152450007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				56494E594C53484152450002 /* VinylShare */,
+			);
+			name = VinylShare;
+			productName = VinylShare;
+			productReference = 56494E594C53484152450001 /* VinylShare.app */;
+			productType = "com.apple.product-type.application";
+		};
+		56494E594C53484152450009 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = 56494E594C53484152450014;
+			developmentRegion = es;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				es,
+				Base,
+			);
+			mainGroup = 56494E594C53484152450003;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 56494E594C53484152450004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				56494E594C53484152450008 /* VinylShare */,
+			);
+		};
+		56494E594C53484152450010 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		56494E594C53484152450011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		56494E594C53484152450012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.javimp21.vinylshare;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		56494E594C53484152450013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.javimp21.vinylshare;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		56494E594C53484152450014 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				56494E594C53484152450010 /* Debug */,
+				56494E594C53484152450011 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		56494E594C53484152450015 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				56494E594C53484152450012 /* Debug */,
+				56494E594C53484152450013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 56494E594C53484152450009 /* Project object */;
+}

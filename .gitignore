@@ -5,3 +5,4 @@ exports/
 .env
 .env.*
 !.env.example
+xcuserdata/
