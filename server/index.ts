@@ -17,6 +17,7 @@ import {
 import { clearTavilyCache, lookupDiscogsReleaseById, lookupVinylPressing } from './discogs.js';
 import { extractEmbeddedCover, isAllowedRemoteUrl, probeAudioMetadata } from './audio.js';
 import { attachExportWebSocket } from './exporter.js';
+import { searchSongVideos } from './youtube.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -122,6 +123,16 @@ app.get('/api/search', async (req, res) => {
       albums: [],
       error: 'No se pudo consultar iTunes/Deezer.',
     });
+  }
+});
+
+app.get('/api/youtube', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  try {
+    res.json({ videos: q ? await searchSongVideos(q) : [] });
+  } catch (err) {
+    console.error('[api/youtube]', err);
+    res.status(502).json({ videos: [] });
   }
 });
 

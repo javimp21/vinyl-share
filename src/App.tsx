@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Search, Tv } from 'lucide-react';
+import { ListMusic, Search, Tv } from 'lucide-react';
 import { TurntableStage, type FrameRect } from './components/TurntableStage';
 import { Transport } from './components/Transport';
+import { FullSong } from './components/FullSong';
 import { TvMode } from './components/TvMode';
 import { ExportDock } from './components/ExportDock';
 import { SearchPanel, type QuickPick } from './components/panel/SearchPanel';
@@ -15,6 +16,7 @@ import { deriveRoomTheme } from './lib/roomTheme';
 import { cleanTitle } from './lib/caption';
 import { computeRigState, getTimelineMarkers, NON_MUSIC_DURATION } from './lib/timeline';
 import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
+import { LiveDeck } from './lib/liveDeck';
 import { beginLogin, completeLogin, isTvOffered, readTokens, SPOTIFY_CLIENT_ID } from './lib/spotify';
 import { useTvSession } from './lib/useTvSession';
 import { fetchVinylSuggestion, seedFor, vinylFromSuggestion } from './lib/vinylLook';
@@ -158,6 +160,14 @@ export default function App() {
   const [tvError, setTvError] = useState('');
   const tv = useTvSession(tvOpen);
 
+  const [fullOpen, setFullOpen] = useState(false);
+  const [fullLights, setFullLights] = useState(false);
+  const fullDeck = useMemo(() => new LiveDeck(), [fullOpen]);
+  fullDeck.onLights = setFullLights;
+  const deckAreaRef = useRef<HTMLDivElement>(null);
+  /** Something else drives the turntable, not the video timeline */
+  const live = tvOpen || fullOpen;
+
   const isExporting =
     exportProgress.status === 'preparing' ||
     exportProgress.status === 'rendering' ||
@@ -277,7 +287,7 @@ export default function App() {
   // Global Space key toggles play/pause when not typing in form controls
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || tvOpen) return;
+      if (e.code !== 'Space' || live) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
@@ -287,7 +297,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, isExporting, tvOpen]);
+  }, [handleTogglePlay, isExporting, live]);
 
   const handleScrub = (nextTime: number) => {
     timeRef.current = nextTime;
@@ -801,6 +811,14 @@ export default function App() {
     setTvOpen(false);
   }, []);
 
+  const openFull = () => {
+    setIsPlaying(false);
+    audioRef.current?.stopMusic();
+    setFullLights(false);
+    setFullOpen(true);
+  };
+  const closeFull = useCallback(() => setFullOpen(false), []);
+
   const retryTv = () => {
     setTvOpen(false);
     window.setTimeout(openTv, 0);
@@ -819,6 +837,7 @@ export default function App() {
 
   tv.deck.movingCamera = sceneConfig.cameraMode === 'dynamic';
   tv.deck.withSleeve = tvSleeve;
+  fullDeck.movingCamera = tv.deck.movingCamera;
 
   const roomSource = tvOpen && tv.look ? tv.look.room[0] : (roomPick ?? roomColors[0]);
   const theme = useMemo(() => deriveRoomTheme(roomSource), [roomSource]);
@@ -830,7 +849,7 @@ export default function App() {
   // The page takes the same light as the room: dark until the needle drops
   const pageLit =
     sceneConfig.environment === 'desk' ||
-    (sceneConfig.environment === 'color' && (tvOpen ? tv.lights : rigSnapshot.lit > 0.3));
+    (sceneConfig.environment === 'color' && (tvOpen ? tv.lights : fullOpen ? fullLights : rigSnapshot.lit > 0.3));
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -846,7 +865,7 @@ export default function App() {
   // Tell the 3D stage where the exported frame sits on the page
   useLayoutEffect(() => {
     // In TV mode the picture is the whole window
-    const el = tvOpen ? document.documentElement : frameElRef.current;
+    const el = tvOpen ? document.documentElement : fullOpen ? deckAreaRef.current : frameElRef.current;
     if (!el) return;
     const measure = () => {
       const r = el.getBoundingClientRect();
@@ -857,9 +876,9 @@ export default function App() {
     ro.observe(el);
     ro.observe(document.documentElement);
     return () => ro.disconnect();
-  }, [tvOpen]);
+  }, [tvOpen, fullOpen]);
   useLayoutEffect(() => {
-    if (tvOpen) return;
+    if (live) return;
     const r = frameElRef.current?.getBoundingClientRect();
     if (r && r.width > 0) frameRef.current = { x: r.left, y: r.top, width: r.width, height: r.height };
   });
@@ -916,8 +935,8 @@ export default function App() {
 
   const patchScene = (patch: Partial<SceneConfig>) => setSceneConfig((prev) => ({ ...prev, ...patch }));
   const tvScene = useMemo<SceneConfig>(
-    () => ({ ...sceneConfig, showCaption: false, showSleeve: tvSleeve }),
-    [sceneConfig, tvSleeve],
+    () => ({ ...sceneConfig, showCaption: false, showSleeve: tvOpen && tvSleeve }),
+    [sceneConfig, tvOpen, tvSleeve],
   );
   const title = selectedTrack ? cleanTitle(selectedTrack.title) : (localAudio?.name ?? '');
 
@@ -928,12 +947,12 @@ export default function App() {
       data-view={showSearch ? 'search' : 'edit'}
       data-welcome={!hasMusic || undefined}
       data-expanded={searchExpanded || undefined}
-      data-tv={tvOpen || undefined}
+      data-tv={live || undefined}
     >
       <div className="canvas-host">
         <Stage
           ref={stageRef}
-          sceneConfig={tvOpen ? tvScene : sceneConfig}
+          sceneConfig={live ? tvScene : sceneConfig}
           timelineConfig={timelineConfig}
           vinylConfig={(tvOpen && tv.look?.vinyl) || vinylConfig}
           theme={theme}
@@ -942,7 +961,7 @@ export default function App() {
           frameRef={frameRef}
           isPlaying={isPlaying}
           onTimeTick={handleTimeTick}
-          liveDeck={tvOpen ? tv.deck : null}
+          liveDeck={tvOpen ? tv.deck : fullOpen ? fullDeck : null}
         />
       </div>
 
@@ -957,6 +976,16 @@ export default function App() {
         />
       )}
 
+      {fullOpen && selectedTrack && (
+        <FullSong
+          title={title}
+          artist={selectedTrack.artist}
+          deck={fullDeck}
+          deckAreaRef={deckAreaRef}
+          onExit={closeFull}
+        />
+      )}
+
       <main className="stage">
         <div className="brand">
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
@@ -965,17 +994,23 @@ export default function App() {
             <circle cx="12" cy="12" r="1.1" fill="currentColor" />
           </svg>
           Vinyl Share
+          {selectedTrack && (
+            <button type="button" className="btn tv-open" disabled={isExporting} onClick={openFull}>
+              <ListMusic size={18} aria-hidden="true" /> Canción entera
+            </button>
+          )}
           {isTvOffered() && (
             <button
               type="button"
               className="btn tv-open"
+              aria-label="Modo tele"
               disabled={isExporting}
               onClick={() => {
                 if (readTokens()) void document.documentElement.requestFullscreen?.().catch(() => {});
                 openTv();
               }}
             >
-              <Tv size={18} aria-hidden="true" /> Modo tele
+              <Tv size={18} aria-hidden="true" /> <span>Modo tele</span>
             </button>
           )}
         </div>

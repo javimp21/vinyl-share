@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Disc3, Loader2, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, Type, X } from 'lucide-react';
 import type { TvSession } from '../lib/useTvSession';
 import type { SpeakerProblem } from '../lib/spotify';
 import { cleanTitle } from '../lib/caption';
 import { isInApp, tellApp } from '../lib/nativeRemote';
+import { useAwake, useScreenOn } from '../lib/useAwake';
 
 const PROBLEMS: Record<SpeakerProblem, string> = {
   login: 'Spotify ha cerrado la sesión. Vuelve a conectarte.',
@@ -13,8 +14,6 @@ const PROBLEMS: Record<SpeakerProblem, string> = {
   network: 'Se ha perdido la conexión con Spotify.',
   track: 'Spotify no ha podido reproducir esta canción. Prueba con otra.',
 };
-
-const IDLE_MS = 3500;
 
 interface TvModeProps {
   session: TvSession;
@@ -27,20 +26,12 @@ interface TvModeProps {
 
 export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSleeve, onLogin, onRetry, onExit }) => {
   const { song, playing, ready, needsTap, problem, speaker, start } = session;
-  const [awake, setAwake] = useState(true);
+  const { awake, wake } = useAwake();
+  useScreenOn();
   const [keepTitle, setKeepTitle] = useState(false);
   const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement));
-  const timer = useRef(0);
-
-  // The buttons only exist while someone is using them: the rest of the time it is just the deck
-  const wake = useCallback(() => {
-    setAwake(true);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setAwake(false), IDLE_MS);
-  }, []);
 
   useEffect(() => {
-    wake();
     const onKey = (e: KeyboardEvent) => {
       const onButton = (e.target as HTMLElement | null)?.tagName === 'BUTTON';
       if (e.key === 'Escape') onExit();
@@ -52,37 +43,13 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
       } else wake();
     };
     const onFullscreen = () => setFullscreen(Boolean(document.fullscreenElement));
-    window.addEventListener('pointermove', wake);
-    window.addEventListener('pointerdown', wake);
     window.addEventListener('keydown', onKey);
     document.addEventListener('fullscreenchange', onFullscreen);
     return () => {
-      window.clearTimeout(timer.current);
-      window.removeEventListener('pointermove', wake);
-      window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', onKey);
       document.removeEventListener('fullscreenchange', onFullscreen);
     };
   }, [onExit, speaker, wake]);
-
-  // Keep the screen on. Browsers drop the lock when the tab is hidden, so ask again on return
-  useEffect(() => {
-    let lock: WakeLockSentinel | null = null;
-    let alive = true;
-    const request = async () => {
-      if (document.visibilityState !== 'visible') return;
-      const next = await navigator.wakeLock?.request('screen').catch(() => null);
-      if (alive) lock = next ?? null;
-      else void next?.release();
-    };
-    void request();
-    document.addEventListener('visibilitychange', request);
-    return () => {
-      alive = false;
-      document.removeEventListener('visibilitychange', request);
-      void lock?.release();
-    };
-  }, []);
 
   const enterFullscreen = () => void document.documentElement.requestFullscreen?.().catch(() => {});
   const toggleFullscreen = () => {

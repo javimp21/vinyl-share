@@ -19,6 +19,7 @@ Built because X/Twitter stopped showing playable Spotify previews.
   - Perceptual **cover-palette fallback** when no pressing data is available.
 - **4-mode center label**: `Real` (cropped from the real vinyl photo when available, falling back to cover art), `Portada`, `Negro`, or `Blanco`.
 - **Local full-audio upload**: Upload your own `MP3`, `WAV`, `M4A`, `FLAC`, `OGG`, or `AAC` file to pick any timestamp. Uses `ffprobe` tag reading + filename cleanup + catalog lookup to auto-populate cover art, caption metadata, and Discogs vinyl lookup (with embedded cover extraction fallback).
+- **Full songs with YouTube**: `Canción entera` plays the whole song from the official YouTube player, which leaves the picture as soon as the music starts, so only the turntable stays. Tap the screen for the bar: the needle follows it to any part. YouTube asks for a player that is always in sight and may block a site that hides it. It is for listening: YouTube audio cannot go into the exported MP4.
 - **TV mode with Spotify** (optional, needs Spotify Premium): the page becomes a Spotify speaker called `Vinyl Share`. Pick it from the Spotify app, or tap `Traer la música`, and the full song plays with nothing on screen but the turntable: the needle rides the whole track, lifts on pause and seeks, and the record is swapped when the album changes. Move the mouse for the sleeve, title and full-screen buttons. Keys: space or Enter to pause, left and right arrows to change song, Esc to leave.
 - **Deterministic MP4 export**: Frame-by-frame WebGL capture encoded in the browser with **WebCodecs** (or piped over WebSocket into local **FFmpeg** as a fallback), with the song title rendered inside the scene, mixed with synthesized turntable foley (`START` click, needle drop/lift, vinyl settle) and encoded as `yuv420p` H.264 + AAC (`30 fps`, `1:1` or `4:5`, with a choice of 720p, 1080p or 1440p).
 
@@ -58,6 +59,7 @@ You can configure these either inside a local `.env` file (see `.env.example`) o
 - `DISCOGS_TOKEN` — enables Discogs release & variant lookups (https://www.discogs.com/settings/developers).
 - `TAVILY_API_KEY` — enables free web-search fallback when Discogs has no color/full-disc photo (https://app.tavily.com/home).
 
+- `YOUTUBE_API_KEY` — searches YouTube from the page and plays the first result (YouTube Data API v3, 100 searches a day for free). Without it, the user pastes the link. YouTube blocks most songs on `127.0.0.1`, so test this on `http://localhost:5173`.
 - `VITE_SPOTIFY_CLIENT_ID` — shows the `Modo tele` button. Create an app at https://developer.spotify.com/dashboard and add `http://127.0.0.1:5173/` as a redirect URI (Spotify rejects `localhost`). It is a public ID: the login uses PKCE, so there is no secret to store. Spotify only lets in the owner of the app and up to 5 more users added in its dashboard. On a public site the button stays hidden until someone comes in through `/?tv`. This one can only be set in `.env` (or in the build command of `vercel.json`), and Vite reads it at start and build time.
 
 No key is required to run the app, play previews, upload local audio, customize vinyl colors, or export MP4s.

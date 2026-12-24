@@ -135,6 +135,7 @@ a {
   font-size: 16px;
   font-weight: 750;
   font-stretch: 112%;
+  white-space: nowrap;
 }
 
 /* The desk has its own daylight wall, whatever the room color */
@@ -1158,6 +1159,16 @@ input::placeholder {
   font-size: 15px;
 }
 
+.tv-open + .tv-open {
+  margin-left: 0;
+}
+
+@media (max-width: 479px) {
+  .tv-open + .tv-open span {
+    display: none;
+  }
+}
+
 .tv-error {
   position: absolute;
   inset: 60px 20px auto;
@@ -1294,6 +1305,170 @@ input::placeholder {
 .tv-message .btn {
   width: auto;
   padding-inline: 32px;
+}
+
+/* ---------- Full song: the YouTube player next to the turntable ---------- */
+
+.full {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 16px;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+.full-side {
+  display: grid;
+  align-content: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.full-song h1 {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: clamp(22px, 2.6vw, 48px);
+  font-weight: 800;
+  font-stretch: 112%;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.full-song p {
+  font-size: clamp(16px, 1.4vw, 26px);
+  font-weight: 550;
+}
+
+/* YouTube asks for 200x200 px at the very least */
+.full-player {
+  display: block;
+  width: 100%;
+  min-width: 200px;
+  min-height: 200px;
+  border: 0;
+  aspect-ratio: 16 / 9;
+}
+
+/* Out of the picture but still playing: it keeps its size, or YouTube would stop it */
+.full-player[data-hidden] {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 356px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.full-search {
+  display: grid;
+  gap: 12px;
+}
+
+.full-search .rows {
+  max-height: max(150px, 38dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.full-search .row {
+  flex: none;
+  width: 100%;
+  margin-inline: 0;
+}
+
+.full-search .row > img {
+  width: 92px;
+}
+
+/* Two lines: what tells one version from another is usually at the end */
+.full-search .row b {
+  display: -webkit-box;
+  font-size: 15px;
+  line-height: 1.25;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.full-search .row small {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.full-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.full-side small {
+  color: var(--ink-2);
+}
+
+/* The song is playing: only the turntable stays */
+.full[data-clean] {
+  display: block;
+  cursor: none;
+}
+
+.full[data-clean][data-awake] {
+  cursor: default;
+}
+
+.full[data-clean] .full-deck {
+  position: absolute;
+  inset: 0;
+}
+
+.full-bar {
+  align-items: center;
+}
+
+.full-bar output {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.full-bar .range {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+[data-awake] > .full-bar {
+  opacity: 1;
+  visibility: visible;
+}
+
+@media (orientation: landscape) {
+  .full {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) max(356px, 34vw);
+    gap: 24px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .full-side {
+    gap: 8px;
+  }
+
+  .full-song {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    white-space: nowrap;
+  }
+
+  .full-song h1 {
+    display: block;
+    font-size: 18px;
+    text-overflow: ellipsis;
+  }
 }
 
 /* ---------- Phone: search takes the whole screen ---------- */
