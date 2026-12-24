@@ -262,8 +262,8 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         const el = gl.domElement;
         prevRef.current = { width: el.clientWidth, height: el.clientHeight, dpr: gl.getPixelRatio() };
         exportSizeRef.current = { width, height };
-        // Supersample on desktop; phones already get MSAA and need the speed
-        setDpr(window.matchMedia('(pointer: coarse)').matches ? 1 : 1.25);
+        // Supersample on desktop; phones already get MSAA and need the speed, and so does 1440p
+        setDpr(width > 1080 || window.matchMedia('(pointer: coarse)').matches ? 1 : 1.25);
         setSize(width, height, false);
         // Pin the canvas over the frame so the page shows the video being rendered.
         // Goes after setSize, which writes its own CSS size

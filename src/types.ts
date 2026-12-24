@@ -125,12 +125,15 @@ export type CameraMode = 'dynamic' | 'fixed';
 export type AspectPreset = 'square' | 'portrait';
 export type CenterLabelMode = 'real' | 'cover' | 'black' | 'white';
 
+export type VideoQuality = 'light' | 'high' | 'max';
+
 export interface SceneConfig {
   handStyle: HandStyle;
   environment: EnvironmentStyle;
   dustCoverOpen: boolean;
   cameraMode: CameraMode;
   aspect: AspectPreset;
+  quality: VideoQuality;
   showCaption: boolean;
   showSleeve: boolean;
   centerLabelMode: CenterLabelMode;

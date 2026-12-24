@@ -1,6 +1,6 @@
 # Vinyl Share
 
-A local web app that renders a procedural 3D **Audio-Technica AT-LP70XBT** turntable (Black/Silver) in Three.js / React Three Fiber, animates rigged WebXR hand models placing the record by the edge and pressing `START`, matches real vinyl pressing colors and photos, and exports deterministic H.264/AAC MP4 videos (`1080x1080` or `1080x1350`) ready to share on X.
+A local web app that renders a procedural 3D **Audio-Technica AT-LP70XBT** turntable (Black/Silver) in Three.js / React Three Fiber, animates rigged WebXR hand models placing the record by the edge and pressing `START`, matches real vinyl pressing colors and photos, and exports deterministic H.264/AAC MP4 videos (square or 4:5, at 720p, 1080p or 1440p) ready to share on X.
 
 Built because X/Twitter stopped showing playable Spotify previews.
 
@@ -19,7 +19,7 @@ Built because X/Twitter stopped showing playable Spotify previews.
   - Perceptual **cover-palette fallback** when no pressing data is available.
 - **4-mode center label**: `Real` (cropped from the real vinyl photo when available, falling back to cover art), `Portada`, `Negro`, or `Blanco`.
 - **Local full-audio upload**: Upload your own `MP3`, `WAV`, `M4A`, `FLAC`, `OGG`, or `AAC` file to pick any timestamp. Uses `ffprobe` tag reading + filename cleanup + catalog lookup to auto-populate cover art, caption metadata, and Discogs vinyl lookup (with embedded cover extraction fallback).
-- **Deterministic MP4 export**: Frame-by-frame WebGL capture encoded in the browser with **WebCodecs** (or piped over WebSocket into local **FFmpeg** as a fallback), with the song title rendered inside the scene, mixed with synthesized turntable foley (`START` click, needle drop/lift, vinyl settle) and encoded as `yuv420p` H.264 + AAC (`30 fps`, `1:1` or `4:5`).
+- **Deterministic MP4 export**: Frame-by-frame WebGL capture encoded in the browser with **WebCodecs** (or piped over WebSocket into local **FFmpeg** as a fallback), with the song title rendered inside the scene, mixed with synthesized turntable foley (`START` click, needle drop/lift, vinyl settle) and encoded as `yuv420p` H.264 + AAC (`30 fps`, `1:1` or `4:5`, with a choice of 720p, 1080p or 1440p).
 
 ## Prerequisites
 

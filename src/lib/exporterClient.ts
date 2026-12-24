@@ -1,7 +1,8 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
-import type { AspectPreset, ExportProgress, TrackResult } from '../types';
+import type { AspectPreset, ExportProgress, TrackResult, VideoQuality } from '../types';
 import { renderMixedStereoAudio } from './audioExportMix';
 import { getTimelineMarkers } from './timeline';
+import { AUDIO_BITRATE, exportSize, VIDEO_QUALITIES } from './videoQuality';
 
 export interface StageCaptureController {
   beginExport: (width: number, height: number) => Promise<void>;
@@ -15,6 +16,7 @@ export interface RunExportOptions {
   track: TrackResult | null;
   audioUrlOverride?: string | null;
   aspect: AspectPreset;
+  quality: VideoQuality;
   playDuration: number;
   audioStartOffset: number;
   fps?: number;
@@ -49,14 +51,13 @@ async function pickSupportedVideoConfig(
   width: number,
   height: number,
   fps: number,
+  bitrate: number,
 ): Promise<VideoEncoderConfig | null> {
-  const codecs = [
-    'avc1.640028',
-    'avc1.4d0028',
-    'avc1.420028',
-    'avc1.64002a',
-    'avc1.4d002a',
-  ];
+  // 1440x1800 does not fit in level 4
+  const codecs =
+    width > 1080
+      ? ['avc1.640032', 'avc1.4d0032', 'avc1.640033']
+      : ['avc1.640028', 'avc1.4d0028', 'avc1.420028', 'avc1.64002a', 'avc1.4d002a'];
   const hwPrefs: HardwareAcceleration[] = ['prefer-hardware', 'no-preference'];
 
   for (const codec of codecs) {
@@ -65,7 +66,7 @@ async function pickSupportedVideoConfig(
         codec,
         width,
         height,
-        bitrate: 5_500_000,
+        bitrate,
         framerate: fps,
         hardwareAcceleration,
         avc: { format: 'avc' },
@@ -82,7 +83,7 @@ async function pickSupportedVideoConfig(
 }
 
 async function pickSupportedAudioConfig(sampleRate: number): Promise<AudioEncoderConfig | null> {
-  const bitrates = [192_000, 128_000];
+  const bitrates = [AUDIO_BITRATE, 128_000];
   for (const bitrate of bitrates) {
     const cfg: AudioEncoderConfig = {
       codec: 'mp4a.40.2',
@@ -100,6 +101,28 @@ async function pickSupportedAudioConfig(sampleRate: number): Promise<AudioEncode
   return null;
 }
 
+const SAMPLE_RATE = 44100;
+// AudioSpecificConfig of the only thing encoded here: AAC LC, 44.1 kHz, stereo
+const AAC_SPECIFIC_CONFIG = new Uint8Array([0x12, 0x10]);
+const AAC_PACKET_US = (1024 / SAMPLE_RATE) * 1_000_000;
+
+/**
+ * Safari hands over a whole ES descriptor where the AudioSpecificConfig should go (WebKit bug 302253,
+ * still there in Safari 27.0). Muxed as is, the MP4 has an audio track that no player can decode.
+ * Object type 0 does not exist, so it gives the bad ones away.
+ */
+function fixAacMetadata(meta?: EncodedAudioChunkMetadata): EncodedAudioChunkMetadata | undefined {
+  if (!meta?.decoderConfig) return meta;
+  const raw = meta.decoderConfig.description;
+  if (raw) {
+    const bytes = ArrayBuffer.isView(raw)
+      ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+      : new Uint8Array(raw);
+    if (bytes.length >= 2 && bytes[0] >> 3 !== 0) return meta;
+  }
+  return { ...meta, decoderConfig: { ...meta.decoderConfig, description: AAC_SPECIFIC_CONFIG } };
+}
+
 async function waitQueueBelow(
   getSize: () => number,
   maxSize: number,
@@ -115,9 +138,8 @@ async function waitQueueBelow(
 
 async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> {
   const fps = opts.fps ?? 30;
-  const width = 1080;
-  const height = opts.aspect === 'portrait' ? 1350 : 1080;
-  const sampleRate = 44100;
+  const { width, height } = exportSize(opts.aspect, opts.quality);
+  const sampleRate = SAMPLE_RATE;
   const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
   const totalFrames = Math.ceil(markers.totalDuration * fps);
   const filename = makeExportFilename(opts.track);
@@ -129,8 +151,11 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     totalFrames,
   });
 
-  const videoConfig = await pickSupportedVideoConfig(width, height, fps);
+  const videoConfig = await pickSupportedVideoConfig(width, height, fps, VIDEO_QUALITIES[opts.quality].bitrate);
   const audioConfig = await pickSupportedAudioConfig(sampleRate);
+  if (!videoConfig && opts.quality === 'max') {
+    throw new Error('Este dispositivo no puede crear vídeos a 1440p. Elige 1080p en la pestaña Vídeo.');
+  }
   if (!videoConfig || !audioConfig) {
     throw new Error(
       'Tu navegador no pudo inicializar H.264/AAC con WebCodecs. Prueba en Safari (iOS 26+) o Chrome actualizado.',
@@ -184,9 +209,14 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     });
     videoEncoder.configure(videoConfig);
 
+    let audioPackets = 0;
     audioEncoder = new AudioEncoder({
       output: (chunk, meta) => {
-        muxer.addAudioChunk(chunk, meta);
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        // The duration is optional in WebCodecs, but the muxer rejects packets that come without it
+        muxer.addAudioChunkRaw(data, chunk.type, chunk.timestamp, AAC_PACKET_US, fixAacMetadata(meta));
+        audioPackets++;
       },
       error: (err) => {
         encoderError = err instanceof Error ? err : new Error(String(err));
@@ -263,6 +293,9 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     await videoEncoder.flush();
     await audioEncoder.flush();
     if (encoderError) throw encoderError;
+    if (audioPackets === 0) {
+      throw new Error('Tu navegador no ha podido codificar el sonido, así que el vídeo saldría mudo. Prueba otra vez.');
+    }
 
     muxer.finalize();
 
@@ -302,8 +335,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
 
 async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
   const fps = opts.fps ?? 30;
-  const width = 1080;
-  const height = opts.aspect === 'portrait' ? 1350 : 1080;
+  const { width, height } = exportSize(opts.aspect, opts.quality);
   const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
   const totalFrames = Math.ceil(markers.totalDuration * fps);
 

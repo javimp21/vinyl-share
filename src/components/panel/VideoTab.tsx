@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { FileAudio, X } from 'lucide-react';
-import type { AspectPreset, SceneConfig } from '../../types';
+import type { AspectPreset, SceneConfig, VideoQuality } from '../../types';
+import { estimateSizeMb, VIDEO_QUALITIES } from '../../lib/videoQuality';
 import { Slider, Spinner, Switch } from './controls';
 
 export interface VideoTabProps {
@@ -64,6 +65,29 @@ export const VideoTab: React.FC<VideoTabProps> = ({
               <span>
                 {name} <small>{ratio}</small>
               </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="field">
+        <span className="field-label" id="quality-label">
+          Calidad
+          <output>
+            {VIDEO_QUALITIES[sceneConfig.quality].name}, unos{' '}
+            {Math.round(estimateSizeMb(sceneConfig.quality, totalDuration))} MB
+          </output>
+        </span>
+        <div className="segmented" role="radiogroup" aria-labelledby="quality-label">
+          {(Object.keys(VIDEO_QUALITIES) as VideoQuality[]).map((quality) => (
+            <button
+              key={quality}
+              type="button"
+              role="radio"
+              aria-checked={sceneConfig.quality === quality}
+              onClick={() => onSceneConfigChange({ quality })}
+            >
+              {VIDEO_QUALITIES[quality].width}p
             </button>
           ))}
         </div>
