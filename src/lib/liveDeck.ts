@@ -1,0 +1,199 @@
+import type { HandPoseState, RigState } from '../types';
+import {
+  ARM_YAW_INNER,
+  ARM_YAW_LEAD_IN,
+  ARM_YAW_REST,
+  OMEGA_VISUAL,
+  PLATTER_POS,
+  sampleCamera,
+  solveArmYawForGrooveRadius,
+  VINYL_RADIUS,
+  VINYL_REST_Y,
+  type Shot,
+} from './timeline';
+
+// The turntable driven by real playback instead of by the video timeline: the needle rides the
+// whole song, lifts on pause, jumps when the user seeks, and the record is swapped between albums.
+
+const LIFT = 0.088;
+/** Past this angle the arm is clear of the record, so it can leave the platter */
+const ARM_YAW_CLEAR = solveArmYawForGrooveRadius(VINYL_RADIUS + 0.16);
+const DISC_AWAY_Y = 5.2;
+const FLOOD_SECONDS = 2.1;
+const DIM_SECONDS = 0.55;
+const CORNERS_LIT = 0.62;
+
+const HIDDEN_HAND: HandPoseState = {
+  visible: false,
+  position: [0, -20, 0],
+  rotation: [0, 0, 0],
+  gripAmount: 0,
+  pointAmount: 0,
+  fingerSpread: 0,
+  opacity: 0,
+};
+
+const FRONT: Omit<Shot, 't'> = { target: [-0.02, 0.42, 0.06], distance: 8.7, elevation: 36, azimuth: 0, fov: 28 };
+const FRONT_WITH_SLEEVE: Omit<Shot, 't'> = { ...FRONT, target: [-0.02, 1.2, -0.2], distance: 12.6, elevation: 31 };
+
+// One slow lap around the deck. It ends where it starts, so it can repeat all night.
+const LAP_SECONDS = 150;
+const buildLap = (front: Omit<Shot, 't'>): Shot[] => [
+  { t: 0, ...front },
+  { t: 32, ...front, distance: front.distance * 0.94, azimuth: -17, elevation: front.elevation - 5 },
+  { t: 66, target: [-0.2, 0.5, 0.02], distance: 8.2, elevation: 60, azimuth: -6, fov: 28 },
+  { t: 92, target: [0.02, 0.5, 0.22], distance: 7.2, elevation: 31, azimuth: 19, fov: 28 },
+  { t: 118, ...front, distance: front.distance * 0.97, azimuth: 11, elevation: front.elevation - 2 },
+  { t: LAP_SECONDS, ...front },
+];
+const LAP = buildLap(FRONT);
+const LAP_WITH_SLEEVE = buildLap(FRONT_WITH_SLEEVE);
+
+interface DeckPlayback {
+  playing: boolean;
+  positionSec: number;
+  durationSec: number;
+}
+
+type DiscState = 'on' | 'leaving' | 'away' | 'arriving';
+
+const approach = (from: number, to: number, step: number) =>
+  Math.abs(to - from) <= step ? to : from + Math.sign(to - from) * step;
+const ease = (x: number) => x * x * (3 - 2 * x);
+
+export class LiveDeck {
+  movingCamera = true;
+  withSleeve = false;
+  /** Fires when the flood of light is about to reach, or has just left, the corners of the screen */
+  onLights?: (on: boolean) => void;
+
+  private playback: DeckPlayback | null = null;
+  private playbackAt = 0;
+  private spin = 0;
+  private spinSpeed = 0;
+  private armYaw = ARM_YAW_REST;
+  private armLift = 0;
+  private lit = 0;
+  private lights = false;
+  private lap = 0;
+  private lapSpeed = 0;
+  private sleeveMix = 0;
+  private disc: DiscState = 'on';
+  /** 0 = on the platter, 1 = out of the picture */
+  private discOut = 0;
+  private nextDisc: (() => Promise<void>) | null = null;
+  private time = 0;
+
+  setPlayback(playback: DeckPlayback | null): void {
+    this.playback = playback;
+    this.playbackAt = performance.now();
+  }
+
+  /** Takes the record away, runs `dress` while nobody can see it, and brings the new one down. */
+  changeDisc(dress: () => Promise<void>): void {
+    this.nextDisc = dress;
+  }
+
+  private progress(): number {
+    const p = this.playback;
+    if (!p || p.durationSec <= 0) return 0;
+    const elapsed = p.playing ? (performance.now() - this.playbackAt) / 1000 : 0;
+    return Math.min(1, Math.max(0, (p.positionSec + elapsed) / p.durationSec));
+  }
+
+  private moveDisc(dt: number): void {
+    if (this.nextDisc && (this.disc === 'on' || this.disc === 'arriving')) {
+      this.lights = false;
+      if (this.disc === 'arriving' || this.armYaw >= ARM_YAW_CLEAR) this.disc = 'leaving';
+    }
+    if (this.disc === 'leaving') {
+      this.discOut = approach(this.discOut, 1, dt / 0.6);
+      if (this.discOut === 1) {
+        this.disc = 'away';
+        const dress = this.nextDisc;
+        this.nextDisc = null;
+        void dress?.()
+          .catch(() => {})
+          .then(() => {
+            // Another album may have come in while this one was being painted
+            this.disc = this.nextDisc ? 'leaving' : 'arriving';
+          });
+      }
+    } else if (this.disc === 'arriving') {
+      this.discOut = approach(this.discOut, 0, dt / 0.85);
+      if (this.discOut === 0) this.disc = 'on';
+    }
+  }
+
+  private moveArm(dt: number): void {
+    const playing = Boolean(this.playback?.playing);
+    const overRecord = Boolean(this.playback) && this.disc === 'on' && !this.nextDisc;
+    const target = overRecord
+      ? ARM_YAW_LEAD_IN + (ARM_YAW_INNER - ARM_YAW_LEAD_IN) * this.progress()
+      : ARM_YAW_REST;
+    const gap = Math.abs(target - this.armYaw);
+    const travelling = gap > 0.012;
+    const down = !travelling && (overRecord ? playing : true);
+
+    this.armLift = approach(this.armLift, down ? 0 : LIFT, (dt * LIFT) / (down ? 0.45 : 0.22));
+    if (travelling) {
+      if (this.armLift > LIFT * 0.8) {
+        this.armYaw = approach(this.armYaw, target, dt * Math.min(0.85, 0.06 + gap * 3.2));
+      }
+    } else {
+      this.armYaw = target;
+    }
+
+    // The needle touches the groove: the color of the record floods the room
+    if (overRecord && down && this.armLift < LIFT * 0.05) this.lights = true;
+    else if (!this.playback) this.lights = false;
+  }
+
+  update(delta: number): RigState {
+    const dt = Math.min(delta, 0.1);
+    this.time += dt;
+    const playing = Boolean(this.playback?.playing);
+
+    this.moveDisc(dt);
+    this.moveArm(dt);
+
+    const turning = playing && this.disc === 'on' && !this.nextDisc;
+    this.spinSpeed += ((turning ? OMEGA_VISUAL : 0) - this.spinSpeed) * (1 - Math.exp(-dt / 0.5));
+    this.spin += this.spinSpeed * dt;
+    const wasLit = this.lit > CORNERS_LIT;
+    this.lit = approach(this.lit, this.lights ? 1 : 0, dt / (this.lights ? FLOOD_SECONDS : DIM_SECONDS));
+    if (this.lit > CORNERS_LIT !== wasLit) this.onLights?.(!wasLit);
+
+    this.lapSpeed += ((playing && this.movingCamera ? 1 : 0) - this.lapSpeed) * (1 - Math.exp(-dt / 1.6));
+    this.lap = (this.lap + this.lapSpeed * dt) % LAP_SECONDS;
+    this.sleeveMix = approach(this.sleeveMix, this.withSleeve ? 1 : 0, dt / 1.2);
+    const lap = this.movingCamera ? this.lap : 0;
+    const near = sampleCamera(LAP, lap);
+    const far = sampleCamera(LAP_WITH_SLEEVE, lap);
+    const mix = ease(this.sleeveMix);
+    const blend = (a: [number, number, number], b: [number, number, number]) =>
+      a.map((v, i) => v + (b[i] - v) * mix) as [number, number, number];
+
+    const out = this.discOut * this.discOut;
+    return {
+      time: this.time,
+      phase: playing ? 'playing' : 'stopped',
+      vinylPos: [PLATTER_POS[0], VINYL_REST_Y + out * DISC_AWAY_Y, PLATTER_POS[2]],
+      vinylTilt: [0.22 * out, 0, 0.1 * out],
+      vinylSpinAngle: this.spin,
+      platterSpinAngle: this.spin,
+      platterRpm: (this.spinSpeed / OMEGA_VISUAL) * 33.333,
+      armYaw: this.armYaw,
+      armLift: this.armLift,
+      startButtonPress: 0,
+      btLedColor: playing ? 'blue' : 'red',
+      btLedIntensity: playing ? 2.4 + Math.sin(this.time * 2.5) * 0.25 : 1.5 + Math.sin(this.time * 3) * 0.35,
+      leftHand: HIDDEN_HAND,
+      rightHand: HIDDEN_HAND,
+      lit: this.lit,
+      cameraPos: blend(near.position, far.position),
+      cameraTarget: blend(near.target, far.target),
+      cameraFov: near.fov,
+    };
+  }
+}

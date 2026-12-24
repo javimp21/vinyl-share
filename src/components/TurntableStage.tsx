@@ -2,8 +2,9 @@ import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } fr
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Environment, Lightformer, SoftShadows } from '@react-three/drei';
 import * as THREE from 'three';
-import type { SceneConfig, TimelineConfig, TrackResult, VinylConfig } from '../types';
+import type { RigState, SceneConfig, TimelineConfig, TrackResult, VinylConfig } from '../types';
 import { computeRigState, PLATTER_POS, VINYL_TOP_Y } from '../lib/timeline';
+import type { LiveDeck } from '../lib/liveDeck';
 import type { RoomTheme } from '../lib/roomTheme';
 import { CAPTION_H, CAPTION_W, drawCaption, loadCaptionFonts } from '../lib/caption';
 import type { StageCaptureController } from '../lib/exporterClient';
@@ -30,6 +31,8 @@ interface TurntableStageProps {
   frameRef: React.MutableRefObject<FrameRect | null>;
   isPlaying: boolean;
   onTimeTick: (t: number) => void;
+  /** Follows real playback instead of the video timeline */
+  liveDeck?: LiveDeck | null;
 }
 
 interface InnerSceneHandle {
@@ -89,7 +92,7 @@ function createScrimGeometry(): THREE.BufferGeometry {
 
 const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
   (
-    { sceneConfig, timelineConfig, vinylConfig, theme, track, timeRef, frameRef, isPlaying, onTimeTick },
+    { sceneConfig, timelineConfig, vinylConfig, theme, track, timeRef, frameRef, isPlaying, onTimeTick, liveDeck },
     ref,
   ) => {
     const turntableRef = useRef<TurntableRigHandle>(null);
@@ -179,8 +182,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       mesh.scale.set(frameW, h, 1);
     };
 
-    const applyRig = (t: number) => {
-      const rig = computeRigState(t, timelineConfig, sceneConfig.cameraMode);
+    const applyRig = (rig: RigState) => {
       turntableRef.current?.setPlatterAngle(rig.platterSpinAngle);
       turntableRef.current?.setArmPose(rig.armYaw, rig.armLift);
       turntableRef.current?.setStartPress(rig.startButtonPress);
@@ -216,6 +218,11 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         viewAspect = canvasW / canvasH;
         camera.aspect = aspect;
         camera.setViewOffset(f.width, f.height, -f.x, -f.y, canvasW, canvasH);
+        // The live shots are framed for a TV: on narrower screens open the lens until the deck fits
+        if (liveDeck && aspect < 1.35) {
+          const half = Math.tan(THREE.MathUtils.degToRad(rig.cameraFov / 2)) * (1.35 / aspect);
+          camera.fov = THREE.MathUtils.radToDeg(Math.atan(half)) * 2;
+        }
       }
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
@@ -249,7 +256,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
     };
 
     const renderToCompose = (timeSec: number) => {
-      applyRig(timeSec);
+      applyRig(computeRigState(timeSec, timelineConfig, sceneConfig.cameraMode));
       gl.render(scene, camera);
       const cc = composeCanvasRef.current!;
       cc.getContext('2d')!.drawImage(gl.domElement, 0, 0, cc.width, cc.height);
@@ -320,6 +327,11 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         }
       }
 
+      if (liveDeck) {
+        applyRig(liveDeck.update(delta));
+        return;
+      }
+
       if (isPlaying) {
         timeRef.current += Math.min(delta, 0.08);
         const now = state.clock.elapsedTime;
@@ -328,7 +340,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
           onTimeTick(timeRef.current);
         }
       }
-      applyRig(timeRef.current);
+      applyRig(computeRigState(timeRef.current, timelineConfig, sceneConfig.cameraMode));
     });
 
     return (

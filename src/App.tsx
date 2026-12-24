@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search, Tv } from 'lucide-react';
 import { TurntableStage, type FrameRect } from './components/TurntableStage';
 import { Transport } from './components/Transport';
+import { TvMode } from './components/TvMode';
 import { ExportDock } from './components/ExportDock';
 import { SearchPanel, type QuickPick } from './components/panel/SearchPanel';
 import { DiscTab, type KeyFormProps, type SaveResult } from './components/panel/DiscTab';
@@ -14,6 +15,9 @@ import { deriveRoomTheme } from './lib/roomTheme';
 import { cleanTitle } from './lib/caption';
 import { computeRigState, getTimelineMarkers, NON_MUSIC_DURATION } from './lib/timeline';
 import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
+import { beginLogin, completeLogin, isTvOffered, readTokens, SPOTIFY_CLIENT_ID } from './lib/spotify';
+import { useTvSession } from './lib/useTvSession';
+import { fetchVinylSuggestion, seedFor, vinylFromSuggestion } from './lib/vinylLook';
 import type {
   AlbumResult,
   ArtistResult,
@@ -48,10 +52,6 @@ const TABS: Array<[EditTab, string]> = [
 ];
 
 const IDLE_EXPORT: ExportProgress = { status: 'idle', message: '', frame: 0, totalFrames: 0 };
-
-const seedFor = (track: TrackResult) =>
-  Math.abs(track.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7));
-
 
 // Rendering the canvas host again mid-export would reset its size, so it only follows its own props
 const Stage = memo(TurntableStage);
@@ -152,6 +152,11 @@ export default function App() {
       if (exportBlobUrlRef.current) URL.revokeObjectURL(exportBlobUrlRef.current);
     };
   }, []);
+
+  const [tvOpen, setTvOpen] = useState(false);
+  const [tvSleeve, setTvSleeve] = useState(false);
+  const [tvError, setTvError] = useState('');
+  const tv = useTvSession(tvOpen);
 
   const isExporting =
     exportProgress.status === 'preparing' ||
@@ -272,7 +277,7 @@ export default function App() {
   // Global Space key toggles play/pause when not typing in form controls
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return;
+      if (e.code !== 'Space' || tvOpen) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
@@ -282,7 +287,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, isExporting]);
+  }, [handleTogglePlay, isExporting, tvOpen]);
 
   const handleScrub = (nextTime: number) => {
     timeRef.current = nextTime;
@@ -468,39 +473,17 @@ export default function App() {
   }, [browseView, handleOpenArtist]);
 
   const applySuggestion = useCallback((suggestion: VinylSuggestion, seed: number) => {
-    if (!suggestion.foundRealVinyl || !suggestion.pattern || !suggestion.colors?.length) {
-      return false;
-    }
-    const [c1, c2, c3] = suggestion.colors;
-    setVinylConfig({
-      pattern: suggestion.pattern,
-      primaryColor: c1,
-      secondaryColor: c2 || lastPaletteRef.current?.secondary || '#1f2228',
-      accentColor: c3 || lastPaletteRef.current?.accent || '#f0ebe2',
-      translucent: Boolean(suggestion.translucent || suggestion.pattern === 'translucent'),
-      seed,
-      source: suggestion.source,
-      pressingNote: suggestion.pressingNote,
-      releaseUrl: suggestion.releaseUrl,
-      fullPhotoUrl: suggestion.fullPhotoUrl,
-      discCrop: suggestion.discCrop,
-      labelCrop: suggestion.labelCrop,
-      photoKind: suggestion.photoKind,
-    });
-    return true;
+    const next = vinylFromSuggestion(suggestion, lastPaletteRef.current, seed);
+    if (next) setVinylConfig(next);
+    return Boolean(next);
   }, []);
 
   const runVinylLookup = useCallback(async (track: TrackResult, seed: number) => {
     const reqId = selectReqIdRef.current;
     setLoadingVinylInfo(true);
     try {
-      const url =
-        `/api/vinyl-info?artist=${encodeURIComponent(track.artist)}` +
-        `&album=${encodeURIComponent(track.album)}` +
-        `&title=${encodeURIComponent(track.title)}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const suggestion = (await res.json()) as VinylSuggestion;
+      const suggestion = await fetchVinylSuggestion(track);
+      if (suggestion) {
         // Another record was chosen while this one was being looked up
         if (reqId !== selectReqIdRef.current) return;
         setDetectedVariants(suggestion.variants ?? []);
@@ -568,7 +551,7 @@ export default function App() {
             setSelectedTrack(detected);
             setDetectedVariants([]);
             replaceExportProgress(IDLE_EXPORT);
-            const seed = seedFor(detected);
+            const seed = seedFor(detected.id);
             const reqId = ++selectReqIdRef.current;
             if (detected.coverUrl && !(await loadTrackLook(detected, seed, reqId))) {
               return { ok: true };
@@ -612,7 +595,7 @@ export default function App() {
     replaceExportProgress(IDLE_EXPORT);
     setSearchOpen(false);
     setSearchFocused(false);
-    const seed = seedFor(track);
+    const seed = seedFor(track.id);
     const reqId = ++selectReqIdRef.current;
 
     // 1. Cover palette first, so record and room change right away
@@ -688,7 +671,7 @@ export default function App() {
       }
       setDiscogsConfigured(true);
       if (selectedTrack) {
-        void runVinylLookup(selectedTrack, seedFor(selectedTrack));
+        void runVinylLookup(selectedTrack, seedFor(selectedTrack.id));
       }
       return { ok: true };
     } catch {
@@ -709,7 +692,7 @@ export default function App() {
       }
       setTavilyConfigured(true);
       if (selectedTrack) {
-        void runVinylLookup(selectedTrack, seedFor(selectedTrack));
+        void runVinylLookup(selectedTrack, seedFor(selectedTrack.id));
       }
       return { ok: true };
     } catch {
@@ -803,10 +786,42 @@ export default function App() {
     exportAbortRef.current?.abort();
   };
 
-  const theme = useMemo(
-    () => deriveRoomTheme(roomPick ?? roomColors[0]),
-    [roomColors, roomPick],
-  );
+  const openTv = useCallback(() => {
+    if (!readTokens()) {
+      void beginLogin();
+      return;
+    }
+    setIsPlaying(false);
+    audioRef.current?.stopMusic();
+    setTvOpen(true);
+  }, []);
+
+  const closeTv = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    setTvOpen(false);
+  }, []);
+
+  const retryTv = () => {
+    setTvOpen(false);
+    window.setTimeout(openTv, 0);
+  };
+
+  // Back from the Spotify login, or a direct visit to /?tv
+  useEffect(() => {
+    if (!SPOTIFY_CLIENT_ID) return;
+    completeLogin().then(
+      (loggedIn) => {
+        if (loggedIn || new URLSearchParams(window.location.search).has('tv')) openTv();
+      },
+      () => setTvError('No se ha podido conectar con Spotify. Prueba otra vez.'),
+    );
+  }, [openTv]);
+
+  tv.deck.movingCamera = sceneConfig.cameraMode === 'dynamic';
+  tv.deck.withSleeve = tvSleeve;
+
+  const roomSource = tvOpen && tv.look ? tv.look.room[0] : (roomPick ?? roomColors[0]);
+  const theme = useMemo(() => deriveRoomTheme(roomSource), [roomSource]);
   const roomOptions = useMemo(() => {
     const options = roomColors.map((source) => ({ source, room: deriveRoomTheme(source).room }));
     return options.filter((o, i) => options.findIndex((x) => x.room === o.room) === i);
@@ -814,7 +829,8 @@ export default function App() {
 
   // The page takes the same light as the room: dark until the needle drops
   const pageLit =
-    sceneConfig.environment === 'desk' || (sceneConfig.environment === 'color' && rigSnapshot.lit > 0.3);
+    sceneConfig.environment === 'desk' ||
+    (sceneConfig.environment === 'color' && (tvOpen ? tv.lights : rigSnapshot.lit > 0.3));
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -829,7 +845,8 @@ export default function App() {
 
   // Tell the 3D stage where the exported frame sits on the page
   useLayoutEffect(() => {
-    const el = frameElRef.current;
+    // In TV mode the picture is the whole window
+    const el = tvOpen ? document.documentElement : frameElRef.current;
     if (!el) return;
     const measure = () => {
       const r = el.getBoundingClientRect();
@@ -840,8 +857,9 @@ export default function App() {
     ro.observe(el);
     ro.observe(document.documentElement);
     return () => ro.disconnect();
-  }, []);
+  }, [tvOpen]);
   useLayoutEffect(() => {
+    if (tvOpen) return;
     const r = frameElRef.current?.getBoundingClientRect();
     if (r && r.width > 0) frameRef.current = { x: r.left, y: r.top, width: r.width, height: r.height };
   });
@@ -897,6 +915,10 @@ export default function App() {
   }
 
   const patchScene = (patch: Partial<SceneConfig>) => setSceneConfig((prev) => ({ ...prev, ...patch }));
+  const tvScene = useMemo<SceneConfig>(
+    () => ({ ...sceneConfig, showCaption: false, showSleeve: tvSleeve }),
+    [sceneConfig, tvSleeve],
+  );
   const title = selectedTrack ? cleanTitle(selectedTrack.title) : (localAudio?.name ?? '');
 
   return (
@@ -906,21 +928,34 @@ export default function App() {
       data-view={showSearch ? 'search' : 'edit'}
       data-welcome={!hasMusic || undefined}
       data-expanded={searchExpanded || undefined}
+      data-tv={tvOpen || undefined}
     >
       <div className="canvas-host">
         <Stage
           ref={stageRef}
-          sceneConfig={sceneConfig}
+          sceneConfig={tvOpen ? tvScene : sceneConfig}
           timelineConfig={timelineConfig}
-          vinylConfig={vinylConfig}
+          vinylConfig={(tvOpen && tv.look?.vinyl) || vinylConfig}
           theme={theme}
-          track={selectedTrack}
+          track={(tvOpen && tv.look?.track) || selectedTrack}
           timeRef={timeRef}
           frameRef={frameRef}
           isPlaying={isPlaying}
           onTimeTick={handleTimeTick}
+          liveDeck={tvOpen ? tv.deck : null}
         />
       </div>
+
+      {tvOpen && (
+        <TvMode
+          session={tv}
+          showSleeve={tvSleeve}
+          onToggleSleeve={() => setTvSleeve((s) => !s)}
+          onLogin={() => void beginLogin()}
+          onRetry={retryTv}
+          onExit={closeTv}
+        />
+      )}
 
       <main className="stage">
         <div className="brand">
@@ -930,7 +965,25 @@ export default function App() {
             <circle cx="12" cy="12" r="1.1" fill="currentColor" />
           </svg>
           Vinyl Share
+          {isTvOffered() && (
+            <button
+              type="button"
+              className="btn tv-open"
+              disabled={isExporting}
+              onClick={() => {
+                if (readTokens()) void document.documentElement.requestFullscreen?.().catch(() => {});
+                openTv();
+              }}
+            >
+              <Tv size={18} aria-hidden="true" /> Modo tele
+            </button>
+          )}
         </div>
+        {tvError && (
+          <p className="error tv-error" role="alert">
+            {tvError}
+          </p>
+        )}
         <div className="frame-area">
           <div
             ref={frameElRef}

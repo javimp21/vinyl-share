@@ -8,7 +8,7 @@ export interface TrackResult {
   releaseYear?: number;
   durationMs?: number;
   trackNumber?: number;
-  source: 'itunes' | 'deezer' | 'local' | 'demo';
+  source: 'itunes' | 'deezer' | 'local' | 'demo' | 'spotify';
 }
 
 export type AlbumRecordType = 'album' | 'ep' | 'single';

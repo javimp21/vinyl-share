@@ -1,6 +1,6 @@
 {
   "framework": "vite",
-  "buildCommand": "npm run build",
+  "buildCommand": "VITE_SPOTIFY_CLIENT_ID=547bfdfc34c14a4dbc45a52b490743d7 npm run build",
   "outputDirectory": "dist",
   "functions": {
     "api/*.ts": {

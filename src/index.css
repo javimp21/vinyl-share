@@ -1149,6 +1149,143 @@ input::placeholder {
   padding: 16px;
 }
 
+/* ---------- TV mode: only the turntable ---------- */
+
+.tv-open {
+  min-height: 36px;
+  margin-left: auto;
+  padding-inline: 14px;
+  font-size: 15px;
+}
+
+.tv-error {
+  position: absolute;
+  inset: 60px 20px auto;
+  z-index: 1;
+}
+
+.app[data-tv] > :is(.stage, .panel) {
+  display: none;
+}
+
+.tv {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  padding: max(3.5vmin, 20px);
+  cursor: none;
+}
+
+.tv[data-awake] {
+  cursor: default;
+}
+
+.tv-controls {
+  position: absolute;
+  right: max(3.5vmin, 16px, env(safe-area-inset-right));
+  bottom: max(3.5vmin, 16px, env(safe-area-inset-bottom));
+  left: max(16px, env(safe-area-inset-left));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.3s,
+    visibility 0.3s;
+}
+
+.tv[data-awake] .tv-controls {
+  opacity: 1;
+  visibility: visible;
+}
+
+.tv-player {
+  display: flex;
+  gap: 8px;
+}
+
+.tv-player .btn {
+  width: 48px;
+  padding: 0;
+}
+
+.tv-controls .btn[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--room);
+}
+
+/* The name of the song shows up with the needle and then leaves the picture */
+.tv-song {
+  position: absolute;
+  top: max(4.5vmin, 24px, env(safe-area-inset-top));
+  left: max(4.5vmin, 24px, env(safe-area-inset-left));
+  max-width: 62vw;
+  animation: tv-song 9s ease-in-out both;
+}
+
+.tv-song[data-keep] {
+  animation: none;
+}
+
+.tv-song h1 {
+  font-size: clamp(28px, 5.4vmin, 84px);
+  font-weight: 800;
+  font-stretch: 112%;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.tv-song p {
+  margin-top: 0.5vmin;
+  font-size: clamp(18px, 2.8vmin, 44px);
+  font-weight: 550;
+}
+
+.tv-song small {
+  display: block;
+  margin-top: 1vmin;
+  font-size: clamp(14px, 1.8vmin, 28px);
+  color: var(--ink-2);
+}
+
+@keyframes tv-song {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  8%,
+  88% {
+    opacity: 1;
+  }
+}
+
+.tv-message {
+  position: absolute;
+  inset: max(4.5vmin, 24px) 0 auto;
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  width: min(88vw, 34ch);
+  margin-inline: auto;
+  font-size: clamp(19px, 3vmin, 44px);
+  font-weight: 650;
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.tv-message .spin {
+  vertical-align: -3px;
+}
+
+.tv-message .btn {
+  width: auto;
+  padding-inline: 32px;
+}
+
 /* ---------- Phone: search takes the whole screen ---------- */
 
 @media (max-width: 899px) {

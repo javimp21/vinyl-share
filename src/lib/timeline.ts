@@ -33,7 +33,7 @@ export const ARM_EFFECTIVE_LENGTH = 1.94;
 export const STYLUS_LOCAL_Y = VINYL_TOP_Y - ARM_PIVOT_POS[1]; // -0.132
 
 // Exact 2D circle-circle intersection for mathematically guaranteed groove landing
-function solveArmYawForGrooveRadius(grooveR: number): number {
+export function solveArmYawForGrooveRadius(grooveR: number): number {
   const px = ARM_PIVOT_POS[0];
   const pz = ARM_PIVOT_POS[2];
   const cx = PLATTER_POS[0];
@@ -138,7 +138,7 @@ function easeInOutQuad(x: number): number {
 // --- Camera path -----------------------------------------------------------------------------
 // Each shot is an orbit around a target. Channels are joined with monotone cubic (PCHIP) curves:
 // velocity stays continuous between shots and the camera never overshoots a framing.
-interface Shot {
+export interface Shot {
   t: number;
   target: [number, number, number];
   distance: number;
@@ -206,7 +206,7 @@ function buildShots(liftTime: number, endTime: number): Shot[] {
   ];
 }
 
-function sampleCamera(shots: Shot[], t: number) {
+export function sampleCamera(shots: Shot[], t: number) {
   const ts = shots.map((s) => s.t);
   const ch = (pick: (s: Shot) => number) => pchip(ts, shots.map(pick), t);
   const target: [number, number, number] = [
