@@ -20,6 +20,26 @@ export const playerUrl = (videoId: string) =>
 export const searchUrl = (song: string) =>
   `https://www.youtube.com/results?${new URLSearchParams({ search_query: song })}`;
 
+const words = (text: string) =>
+  text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/** The search also returns lookalikes, so the video has to name the song and the artist. The artist's own channel goes first. */
+export function pickSongVideo(videos: SongVideo[], title: string, artist: string): SongVideo | undefined {
+  const has = (text: string, wanted: string[]) => {
+    const found = new Set(words(text));
+    return wanted.every((word) => found.has(word));
+  };
+  const name = title.replace(/[([].*?[)\]]/g, ' ').split(' - ')[0].trim() || title;
+  const singer = words(artist.split(/,|&/)[0]);
+  const matches = videos.filter((v) => has(`${v.title} ${v.channel}`, [...words(name), ...singer]));
+  return matches.find((v) => has(v.channel, singer)) ?? matches[0];
+}
+
 export const thumbnailUrl = (videoId: string) => `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
 
 export interface SongVideo {

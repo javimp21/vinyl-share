@@ -6,6 +6,7 @@ import {
   BUFFERING,
   loadYoutube,
   PAUSED,
+  pickSongVideo,
   playerUrl,
   PLAYING,
   searchSongVideos,
@@ -74,13 +75,13 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
     setShowVideo(true);
   };
 
-  // The first result is nearly always the song, so it plays right away
+  // The song plays right away if it is there. If not, the results stay on the screen
   useEffect(() => {
-    void search(song).then((found) => found.length && setVideoId(found[0].id));
+    void search(song).then((found) => setVideoId(pickSongVideo(found, title, artist)?.id ?? ''));
     return () => {
       lastSearch.current++;
     };
-  }, [search, song]);
+  }, [search, song, title, artist]);
 
   const onPlayback = useCallback(
     (next: Playback | null) => {

@@ -18,8 +18,8 @@ export async function searchSongVideos(query: string): Promise<SongVideo[]> {
     q: query.slice(0, 200),
     type: 'video',
     videoEmbeddable: 'true',
-    videoSyndicated: 'true',
     videoCategoryId: '10', // music
+    regionCode: 'ES',
     maxResults: '10',
   });
   const res = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
