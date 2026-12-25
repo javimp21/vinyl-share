@@ -1,5 +1,5 @@
-// Full songs with the official YouTube player. Phones only let it make sound after a tap on it, so
-// it starts in sight and leaves the picture once the song is playing.
+// Full songs with the official YouTube player, which stays out of the picture. Phones only let it
+// make sound after a tap on it, so our play button lets that first tap through to it.
 // YouTube's rules ask for a player that is always in sight: they may block the site for hiding it.
 
 /** Accepts any link the YouTube app or site gives when sharing */
@@ -63,6 +63,7 @@ export interface YoutubePlayer {
   getPlayerState(): number;
   getCurrentTime(): number;
   getDuration(): number;
+  loadVideoById(videoId: string): void;
   playVideo(): void;
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
@@ -71,7 +72,7 @@ export interface YoutubePlayer {
 interface YoutubeApi {
   Player: new (
     iframe: HTMLIFrameElement,
-    options: { events: { onReady: () => void; onError: (event: { data: number }) => void } },
+    options: { events: { onReady: () => void; onAutoplayBlocked: () => void; onError: () => void } },
   ) => YoutubePlayer;
 }
 

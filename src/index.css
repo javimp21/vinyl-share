@@ -1344,24 +1344,54 @@ input::placeholder {
   font-weight: 550;
 }
 
-/* YouTube asks for 200x200 px at the very least */
+/* Out of the picture, but it keeps its size (YouTube asks for 200x200 px at the very least) or it would stop */
 .full-player {
-  display: block;
-  width: 100%;
-  min-width: 200px;
-  min-height: 200px;
-  border: 0;
-  aspect-ratio: 16 / 9;
-}
-
-/* Out of the picture but still playing: it keeps its size, or YouTube would stop it */
-.full-player[data-hidden] {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
   width: 356px;
+  height: 200px;
+  margin: -100px 0 0 -178px;
+  border: 0;
   opacity: 0;
   pointer-events: none;
+}
+
+/* The tap on our play button goes through to the middle of the player, away from its links.
+   Only a rectangle: Chromium loses the taps on a transparent iframe with a round clip */
+.full-player[data-state='tap'] {
+  clip-path: inset(64px 48px);
+  pointer-events: auto;
+}
+
+.full-player[data-state='shown'] {
+  position: static;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  aspect-ratio: 16 / 9;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* As big as the part of the player that takes the tap */
+.full-start {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 260px;
+  height: 72px;
+  margin: -36px 0 0 -130px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--room);
+  font-size: 18px;
+  font-weight: 650;
 }
 
 .full-search {

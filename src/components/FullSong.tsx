@@ -33,22 +33,26 @@ interface FullSongProps {
   onExit: () => void;
 }
 
-/** The whole song from YouTube. Once it plays, only the turntable stays on the screen. */
+/** The whole song from YouTube, with only the turntable on the screen. */
 export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAreaRef, onExit }) => {
   const song = `${artist} ${title}`.trim();
   const [query, setQuery] = useState(song);
   const [videos, setVideos] = useState<SongVideo[]>([]);
   const [searching, setSearching] = useState(true);
   const [videoId, setVideoId] = useState('');
+  /** Videos that YouTube has refused to play here */
+  const blocked = useRef(new Set<string>());
   /** Looking for a video. The one that is playing goes on meanwhile */
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
   const [playback, setPlayback] = useState<Playback | null>(null);
-  const [showVideo, setShowVideo] = useState(true);
+  /** The browser wants a tap before it lets the song sound */
+  const [needsTap, setNeedsTap] = useState(false);
+  const [showVideo, setShowVideo] = useState(false);
   const player = useRef<YoutubePlayer | null>(null);
   const { awake, wake } = useAwake();
   useScreenOn();
-  const clean = Boolean(videoId) && !asking && !showVideo;
+  const clean = !asking && !showVideo;
 
   const lastSearch = useRef(0);
   const search = useCallback(async (text: string) => {
@@ -57,7 +61,7 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
     setError('');
     // null: there is no key, or the searches of the day have run out
     const found = await searchSongVideos(text).catch(() => null);
-    if (id !== lastSearch.current) return [];
+    if (id !== lastSearch.current) return null;
     setSearching(false);
     setVideos(found ?? []);
     if (!found) setError('Ahora mismo no puedo buscar en YouTube. Pega arriba el enlace del vídeo.');
@@ -70,14 +74,17 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
     setSearching(false);
     setError('');
     setAsking(false);
-    if (id === videoId) return;
     setVideoId(id);
-    setShowVideo(true);
   };
 
   // The song plays right away if it is there. If not, the results stay on the screen
   useEffect(() => {
-    void search(song).then((found) => setVideoId(pickSongVideo(found, title, artist)?.id ?? ''));
+    void search(song).then((found) => {
+      if (!found) return; // another search took over
+      const pick = pickSongVideo(found, title, artist);
+      if (pick) setVideoId(pick.id);
+      else setAsking(true);
+    });
     return () => {
       lastSearch.current++;
     };
@@ -110,12 +117,15 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
   });
 
   const onError = (message: string) => {
-    const at = videos.findIndex((v) => v.id === videoId);
-    if (at >= 0 && at + 1 < videos.length) {
-      watch(videos[at + 1].id);
+    blocked.current.add(videoId);
+    const next = pickSongVideo(videos.filter((v) => !blocked.current.has(v.id)), title, artist);
+    if (next) {
+      watch(next.id);
       return;
     }
     setVideoId('');
+    setShowVideo(false);
+    setAsking(true);
     setError(message);
   };
 
@@ -146,7 +156,7 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
             <p>{artist}</p>
           </div>
         )}
-        {(asking || !videoId) && (
+        {asking && (
           <div className="full-search">
             <form
               role="search"
@@ -202,26 +212,27 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
             )}
           </div>
         )}
-        {videoId && (
-          <Player
-            key={videoId}
-            videoId={videoId}
-            hidden={clean || asking}
-            playerRef={player}
-            onPlayback={onPlayback}
-            onStart={() => setShowVideo(false)}
-            onError={onError}
-          />
-        )}
         {!clean && (
           <>
             <div className="full-controls">
-              {playback && !asking && (
+              {showVideo && !asking && (
                 <button type="button" className="btn btn-solid" onClick={() => setShowVideo(false)}>
                   Solo el tocadiscos
                 </button>
               )}
               {videoId && another}
+              {videoId && asking && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setAsking(false);
+                    setShowVideo(true);
+                  }}
+                >
+                  <Youtube size={18} aria-hidden="true" /> Ver vídeo
+                </button>
+              )}
               {exit}
             </div>
             <small>
@@ -234,21 +245,43 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
           </>
         )}
       </div>
+      {videoId && (
+        <Player
+          videoId={videoId}
+          state={showVideo && !asking ? 'shown' : needsTap && clean ? 'tap' : 'hidden'}
+          playerRef={player}
+          onPlayback={onPlayback}
+          onNeedsTap={setNeedsTap}
+          onError={onError}
+        />
+      )}
       {clean && (
         <>
+          {!playback && (
+            <div className="full-start" role="status">
+              {needsTap ? (
+                <Play size={26} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+              ) : (
+                <Loader2 size={26} className="spin" aria-hidden="true" />
+              )}
+              <span>{needsTap ? 'Toca para que suene' : 'Poniendo la canción…'}</span>
+            </div>
+          )}
           <div className="tv-song">
             <h1>{title}</h1>
             <p>{artist}</p>
             <small>Suena en YouTube</small>
           </div>
           <div className="tv-controls full-bar">
-            <button type="button" className="btn" aria-label={playback?.playing ? 'Pausar' : 'Reproducir'} onClick={togglePlay}>
-              {playback?.playing ? (
-                <Pause size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
-              ) : (
-                <Play size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
-              )}
-            </button>
+            {playback && (
+              <button type="button" className="btn" aria-label={playback.playing ? 'Pausar' : 'Reproducir'} onClick={togglePlay}>
+                {playback.playing ? (
+                  <Pause size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                ) : (
+                  <Play size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                )}
+              </button>
+            )}
             {playback && playback.durationSec > 0 && (
               <Seek
                 playback={playback}
@@ -259,9 +292,7 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
                 }}
               />
             )}
-            <button type="button" className="btn" onClick={() => setShowVideo(true)}>
-              <Youtube size={18} aria-hidden="true" /> Ver vídeo
-            </button>
+            {another}
             {exit}
           </div>
         </>
@@ -294,23 +325,43 @@ const Seek: React.FC<{ playback: Playback; onSeek: (sec: number) => void }> = ({
 
 interface PlayerProps {
   videoId: string;
-  hidden: boolean;
+  /** tap: out of the picture, but the next tap on the play button goes to it */
+  state: 'shown' | 'tap' | 'hidden';
   playerRef: React.MutableRefObject<YoutubePlayer | null>;
   onPlayback: (playback: Playback | null) => void;
-  /** The song has just begun to sound */
-  onStart: () => void;
+  onNeedsTap: (needsTap: boolean) => void;
   onError: (message: string) => void;
 }
 
-const Player: React.FC<PlayerProps> = ({ videoId, hidden, playerRef, onPlayback, onStart, onError }) => {
+/** Without news from the browser, how long to wait before asking for a tap */
+const TAP_AFTER_MS = 4000;
+
+const Player: React.FC<PlayerProps> = ({ videoId, state, playerRef, onPlayback, onNeedsTap, onError }) => {
   const iframe = useRef<HTMLIFrameElement>(null);
-  const events = useRef({ onStart, onError });
-  events.current = { onStart, onError };
+  const events = useRef({ onError });
+  events.current = { onError };
+  /** One player for all the videos: the first tap is good for the next ones too */
+  const [firstId] = useState(videoId);
+  const loadedId = useRef(videoId);
+  const wantedId = useRef(videoId);
+  const waitingSince = useRef(0);
+
+  const load = useCallback(() => {
+    const player = playerRef.current;
+    if (!player || loadedId.current === wantedId.current) return;
+    loadedId.current = wantedId.current;
+    waitingSince.current = performance.now();
+    player.loadVideoById(wantedId.current);
+  }, [playerRef]);
+
+  useEffect(() => {
+    wantedId.current = videoId;
+    load();
+  }, [videoId, load]);
 
   useEffect(() => {
     let alive = true;
     let poll = 0;
-    let started = false;
     loadYoutube().then(
       (YT) => {
         if (!alive || !iframe.current) return;
@@ -319,22 +370,24 @@ const Player: React.FC<PlayerProps> = ({ videoId, hidden, playerRef, onPlayback,
             onReady: () => {
               if (!alive) return;
               playerRef.current = player;
+              waitingSince.current = performance.now();
+              load();
               // The needle follows the player, wherever the user moves it
               poll = window.setInterval(() => {
-                const state = player.getPlayerState();
-                const playing = state === PLAYING;
+                const now = player.getPlayerState();
                 const positionSec = player.getCurrentTime();
-                onPlayback(
-                  playing || state === PAUSED || state === BUFFERING
-                    ? { playing, positionSec, durationSec: player.getDuration() }
-                    : null,
-                );
-                if (playing && positionSec > 0.5 && !started) {
-                  started = true;
-                  events.current.onStart();
+                const started = now === PLAYING || (positionSec > 0 && (now === PAUSED || now === BUFFERING));
+                onPlayback(started ? { playing: now === PLAYING, positionSec, durationSec: player.getDuration() } : null);
+                if (started || now === BUFFERING) {
+                  waitingSince.current = Infinity;
+                  onNeedsTap(false);
+                } else if (performance.now() - waitingSince.current > TAP_AFTER_MS) {
+                  waitingSince.current = Infinity;
+                  onNeedsTap(true);
                 }
               }, 400);
             },
+            onAutoplayBlocked: () => alive && onNeedsTap(true),
             onError: () =>
               alive && events.current.onError('Ese vídeo no se puede ver fuera de YouTube. Elige otro.'),
           },
@@ -342,25 +395,35 @@ const Player: React.FC<PlayerProps> = ({ videoId, hidden, playerRef, onPlayback,
       },
       () => alive && events.current.onError('No se ha podido abrir YouTube. Comprueba la conexión.'),
     );
+    // The tap has gone to the player. A second one could land on an ad, but the first has to finish:
+    // focus moves when the finger goes down, before the click
+    let tapped = 0;
+    const onBlur = () => {
+      if (document.activeElement === iframe.current) tapped = window.setTimeout(() => onNeedsTap(false), 500);
+    };
+    window.addEventListener('blur', onBlur);
     return () => {
       alive = false;
       window.clearInterval(poll);
+      window.clearTimeout(tapped);
+      window.removeEventListener('blur', onBlur);
       playerRef.current = null;
       onPlayback(null);
+      onNeedsTap(false);
     };
-  }, [onPlayback, playerRef]);
+  }, [onPlayback, onNeedsTap, playerRef, load]);
 
   return (
     <iframe
       ref={iframe}
       className="full-player"
-      src={playerUrl(videoId)}
+      src={playerUrl(firstId)}
       title="Reproductor de YouTube"
       allow="autoplay; encrypted-media"
       referrerPolicy="strict-origin-when-cross-origin"
-      data-hidden={hidden || undefined}
-      tabIndex={hidden ? -1 : undefined}
-      aria-hidden={hidden || undefined}
+      data-state={state}
+      tabIndex={state === 'hidden' ? -1 : undefined}
+      aria-hidden={state === 'hidden' || undefined}
     />
   );
 };
