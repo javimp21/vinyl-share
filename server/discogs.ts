@@ -140,6 +140,30 @@ function stripAlbumNoise(album: string): string {
     .trim();
 }
 
+// Streaming stores append "(Live)" to live albums and songs; Discogs usually lists the bare title.
+// Only bare markers go: "(Live at Wembley)" tells releases apart, so it stays.
+function stripLiveTag(name: string): string {
+  const live = '(?:live|en\\s+directo|directo|en\\s+vivo)';
+  return name
+    .replace(new RegExp(`\\s*(?:\\(${live}\\)|\\[${live}\\]|\\s[-–—]\\s*${live}$)`, 'gi'), '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// "Santero y Los Muchachos & Sidecars" -> "Santero y Los Muchachos": guests credited on one song
+// are not part of the artist the record is filed under.
+function leadArtist(artist: string): string {
+  return artist.split(/\s*[&,]\s*|\s+(?:feat|ft|featuring|with|con|x)\b\.?\s+/i)[0].trim() || artist;
+}
+
+// Discogs titles read "Artist - Release". Shortening the credit widens the search, so make sure
+// the hit really is by that artist and not by one whose name merely contains it.
+function isFiledUnder(resultTitle: string | undefined, lead: string): boolean {
+  const title = foldAccents(resultTitle ?? '');
+  const name = foldAccents(lead);
+  return title.startsWith(name) && /^\s*(?:[-–(*,&/]|(?:and|y|feat|ft|with|con|x)\b)/.test(title.slice(name.length));
+}
+
 function isSingleLike(album: string, title?: string): boolean {
   if (/\b(single|ep)\b/i.test(album)) return true;
   if (!title) return false;
@@ -893,26 +917,35 @@ async function tryDiscogsSearch(
     return data?.results ?? [];
   };
 
-  let results = await runSearch(
-    new URLSearchParams({
-      artist,
-      release_title: cleanAlbum || album,
-      format: 'Vinyl',
-      type: 'release',
-      per_page: '20',
-    }),
-  );
+  // Exact names first; each later attempt is looser and only runs if the previous ones found nothing.
+  const withoutLive = (name: string) => [...new Set([name, stripLiveTag(name) || name])];
+  const lead = leadArtist(artist);
+  const searches: Array<{ artist: string; field: 'release_title' | 'track'; value: string }> = [];
+  const addSearches = (field: 'release_title' | 'track', name: string) => {
+    for (const by of new Set([artist, lead])) {
+      for (const value of withoutLive(name)) searches.push({ artist: by, field, value });
+    }
+  };
+  addSearches('release_title', cleanAlbum || album);
+  if (title && (isSingleLike(album, title) || cleanAlbum !== album)) {
+    addSearches('track', stripAlbumNoise(title));
+  }
 
-  if (results.length === 0 && title && (isSingleLike(album, title) || cleanAlbum !== album)) {
+  let results: DiscogsSearchResult[] = [];
+  for (const search of searches) {
     results = await runSearch(
       new URLSearchParams({
-        artist,
-        track: stripAlbumNoise(title),
+        artist: search.artist,
+        [search.field]: search.value,
         format: 'Vinyl',
         type: 'release',
         per_page: '20',
       }),
     );
+    if (search.artist !== artist) {
+      results = results.filter((r) => isFiledUnder(r.title, lead));
+    }
+    if (results.length > 0) break;
   }
 
   if (results.length === 0) return null;
