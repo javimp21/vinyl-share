@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, FileAudio, Search, User, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, FileAudio, Search, User, X, Youtube } from 'lucide-react';
 import type { AlbumResult, ArtistResult, SearchBrowseView, TrackResult, VinylPattern } from '../../types';
+import { searchSongVideos, type SongVideo } from '../../lib/youtube';
+import { VideoRows } from '../VideoRows';
 import { DiscButton, Spinner } from './controls';
 
 export interface QuickPick {
@@ -38,6 +40,7 @@ interface SearchPanelProps {
   onBrowseBack: () => void;
   selectedTrackId?: string;
   onSelectTrack: (track: TrackResult) => void;
+  onSelectVideo: (video: SongVideo) => void;
   onQuickPick: (pick: QuickPick) => void;
   busyPick: string | null;
   pickError: string | null;
@@ -116,6 +119,38 @@ const AlbumRow: React.FC<{ album: AlbumResult; showArtist?: boolean; onClick: ()
   </button>
 );
 
+/** For what the music catalogue does not have. It waits for a tap: there are 100 searches a day for the whole site */
+const YoutubeSearch: React.FC<{ query: string; onPick: (video: SongVideo) => void }> = ({ query, onPick }) => {
+  const [videos, setVideos] = useState<SongVideo[]>([]);
+  const [status, setStatus] = useState<'idle' | 'searching' | 'done' | 'failed'>('idle');
+  const search = () => {
+    setStatus('searching');
+    searchSongVideos(query).then(
+      (found) => {
+        setVideos(found);
+        setStatus('done');
+      },
+      () => setStatus('failed'),
+    );
+  };
+  if (status === 'done' && videos.length) {
+    return (
+      <>
+        <h3 className="group-title">En YouTube</h3>
+        <VideoRows videos={videos} onPick={onPick} />
+      </>
+    );
+  }
+  if (status === 'done') return <p className="empty">En YouTube tampoco hay nada. Prueba con otras palabras.</p>;
+  if (status === 'failed') return <p className="error">Ahora mismo no puedo buscar en YouTube. Prueba más tarde.</p>;
+  return (
+    <button type="button" className="btn btn-quiet" disabled={status === 'searching'} onClick={search}>
+      {status === 'searching' ? <Spinner size={18} /> : <Youtube size={18} aria-hidden="true" />}
+      Buscar en YouTube
+    </button>
+  );
+};
+
 export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
   const {
     query,
@@ -134,6 +169,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
     onBrowseBack,
     selectedTrackId,
     onSelectTrack,
+    onSelectVideo,
     onQuickPick,
     busyPick,
     pickError,
@@ -164,7 +200,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
       {welcome && (
         <div className="welcome">
           <h1>Pon un disco</h1>
-          <p>Busca una canción, elige el vinilo y llévate el vídeo para compartirlo.</p>
+          <p>Busca una canción y suena entera en el tocadiscos.</p>
         </div>
       )}
 
@@ -232,7 +268,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
 
         {browseView.kind === 'search' && hasSearched && !searching && !error && !hasResults && (
           <p className="empty">
-            No hay nada con audio para «{query.trim()}». Prueba con el nombre del artista o sube tu archivo.
+            No está en el catálogo. Búscala en YouTube.
           </p>
         )}
 
@@ -265,6 +301,10 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
               {shownCount === 0 && <p className="empty">Nada en esta categoría. Mira en «Todo».</p>}
             </div>
           </>
+        )}
+
+        {browseView.kind === 'search' && hasSearched && !searching && (
+          <YoutubeSearch key={query.trim()} query={query.trim()} onPick={onSelectVideo} />
         )}
 
         {browseView.kind !== 'search' && (

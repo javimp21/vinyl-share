@@ -82,7 +82,15 @@ export function loadProxiedImage(url: string): Promise<HTMLImageElement> {
 export function proxiedImageUrl(rawUrl: string): string {
   if (!rawUrl) return '';
   if (rawUrl.startsWith('data:') || rawUrl.startsWith('/')) return rawUrl;
+  if (rawUrl.startsWith('https://i.ytimg.com/')) return rawUrl; // open to other sites
   return `/api/image?url=${encodeURIComponent(rawUrl)}`;
+}
+
+/** Covers are square, but YouTube's pictures are 16:9 with black bars above and below: only the middle is used */
+export function drawSquareCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, size: number): void {
+  const { naturalWidth: w, naturalHeight: h } = img;
+  const side = w > h ? Math.min(h, (w * 9) / 16) : w;
+  ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
 }
 
 const FALLBACK_PALETTE: CoverPalette = {
@@ -115,7 +123,7 @@ export async function extractCoverPalette(
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('No 2D context');
 
-    ctx.drawImage(img, 0, 0, size, size);
+    drawSquareCover(ctx, img, size);
     const { data } = ctx.getImageData(0, 0, size, size);
 
     const pixels: Array<[number, number, number]> = [];

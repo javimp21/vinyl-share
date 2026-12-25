@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ListVideo, Loader2, Pause, Play, Search, X, Youtube } from 'lucide-react';
 import type { LiveDeck } from '../lib/liveDeck';
 import { useAwake, useScreenOn } from '../lib/useAwake';
+import { VideoRows } from './VideoRows';
 import {
   BUFFERING,
   loadYoutube,
@@ -11,7 +12,6 @@ import {
   PLAYING,
   searchSongVideos,
   searchUrl,
-  thumbnailUrl,
   videoIdFrom,
   type SongVideo,
   type YoutubePlayer,
@@ -27,6 +27,8 @@ interface Playback {
 interface FullSongProps {
   title: string;
   artist: string;
+  /** Already chosen on YouTube: nothing to search */
+  chosenId?: string;
   deck: LiveDeck;
   /** The part of the screen left for the turntable */
   deckAreaRef: React.Ref<HTMLDivElement>;
@@ -34,12 +36,12 @@ interface FullSongProps {
 }
 
 /** The whole song from YouTube, with only the turntable on the screen. */
-export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAreaRef, onExit }) => {
+export const FullSong: React.FC<FullSongProps> = ({ title, artist, chosenId, deck, deckAreaRef, onExit }) => {
   const song = `${artist} ${title}`.trim();
   const [query, setQuery] = useState(song);
   const [videos, setVideos] = useState<SongVideo[]>([]);
-  const [searching, setSearching] = useState(true);
-  const [videoId, setVideoId] = useState('');
+  const [searching, setSearching] = useState(!chosenId);
+  const [videoId, setVideoId] = useState(chosenId ?? '');
   /** Videos that YouTube has refused to play here */
   const blocked = useRef(new Set<string>());
   /** Looking for a video. The one that is playing goes on meanwhile */
@@ -79,6 +81,7 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
 
   // The song plays right away if it is there. If not, the results stay on the screen
   useEffect(() => {
+    if (chosenId) return;
     void search(song).then((found) => {
       if (!found) return; // another search took over
       const pick = pickSongVideo(found, title, artist);
@@ -88,7 +91,7 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
     return () => {
       lastSearch.current++;
     };
-  }, [search, song, title, artist]);
+  }, [search, song, title, artist, chosenId]);
 
   const onPlayback = useCallback(
     (next: Playback | null) => {
@@ -192,23 +195,7 @@ export const FullSong: React.FC<FullSongProps> = ({ title, artist, deck, deckAre
               </p>
             )}
             {videos.length > 0 && (
-              <div className="rows" aria-busy={searching}>
-                {videos.map((video) => (
-                  <button
-                    key={video.id}
-                    type="button"
-                    className="row"
-                    aria-current={video.id === videoId || undefined}
-                    onClick={() => watch(video.id)}
-                  >
-                    <img src={thumbnailUrl(video.id)} alt="" loading="lazy" />
-                    <span className="row-text">
-                      <b>{video.title}</b>
-                      <small>{video.channel}</small>
-                    </span>
-                  </button>
-                ))}
-              </div>
+              <VideoRows videos={videos} currentId={videoId} busy={searching} onPick={(video) => watch(video.id)} />
             )}
           </div>
         )}

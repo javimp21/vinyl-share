@@ -14,6 +14,8 @@ export interface VideoTabProps {
   maxAudioStartOffset: number;
   onAudioStartOffsetChange: (sec: number) => void;
   localAudio: { name: string; durationSec: number } | null;
+  /** The song brings a clip for the video */
+  hasClip: boolean;
   onUpload: (file: File) => void;
   onClearLocalAudio: () => void;
   uploading: boolean;
@@ -35,6 +37,7 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   maxAudioStartOffset,
   onAudioStartOffsetChange,
   localAudio,
+  hasClip,
   onUpload,
   onClearLocalAudio,
   uploading,
@@ -133,7 +136,9 @@ export const VideoTab: React.FC<VideoTabProps> = ({
         ) : (
           <>
             <p className="note">
-              La preview solo trae unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.
+              {hasClip
+                ? 'El vídeo solo puede llevar unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.'
+                : 'El vídeo de esta canción sale sin música. Sube tu archivo para que la lleve.'}
             </p>
             <input
               ref={fileRef}

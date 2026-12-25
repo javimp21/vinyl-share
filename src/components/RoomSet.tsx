@@ -2,7 +2,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } fr
 import * as THREE from 'three';
 import type { EnvironmentStyle } from '../types';
 import type { RoomTheme } from '../lib/roomTheme';
-import { loadProxiedImage, proxiedImageUrl } from '../lib/palette';
+import { drawSquareCover, loadProxiedImage, proxiedImageUrl } from '../lib/palette';
 import { drawHouseSleeve } from '../lib/houseSleeve';
 
 /** Projection of the flood origin into the canvas, recomputed on every frame. */
@@ -200,7 +200,7 @@ const Sleeve: React.FC<{ coverUrl?: string; z: number }> = ({ coverUrl, z }) => 
         if (!alive) return;
         const ctx = canvas.getContext('2d')!;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        drawSquareCover(ctx, img, canvas.width);
         texture.needsUpdate = true;
       })
       .catch(() => {

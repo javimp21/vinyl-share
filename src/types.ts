@@ -8,7 +8,9 @@ export interface TrackResult {
   releaseYear?: number;
   durationMs?: number;
   trackNumber?: number;
-  source: 'itunes' | 'deezer' | 'local' | 'demo' | 'spotify';
+  source: 'itunes' | 'deezer' | 'local' | 'demo' | 'spotify' | 'youtube';
+  /** The YouTube video to play. Without it, the song is searched there */
+  videoId?: string;
 }
 
 export type AlbumRecordType = 'album' | 'ep' | 'single';

@@ -1,3 +1,5 @@
+import type { TrackResult } from '../types';
+
 // Full songs with the official YouTube player, which stays out of the picture. Phones only let it
 // make sound after a tap on it, so our play button lets that first tap through to it.
 // YouTube's rules ask for a player that is always in sight: they may block the site for hiding it.
@@ -46,6 +48,25 @@ export interface SongVideo {
   id: string;
   title: string;
   channel: string;
+}
+
+const EXTRAS =
+  /[([][^)\]]*\b(official|oficial|v[ií]deo|audio|lyrics?|letra|visuali[sz]er|remaster(ed|izado)?|hd|hq|4k)\b[^)\]]*[)\]]/gi;
+
+/** A record for a video that is not in the music catalogue. Most are called "Artist - Song (Official Video)" */
+export function trackFromVideo({ id, title, channel }: SongVideo): TrackResult {
+  const name = title.replace(EXTRAS, ' ').split(' | ')[0].replace(/\s+/g, ' ').trim() || title;
+  const [first, ...rest] = name.split(/\s[-–—]\s/);
+  return {
+    id: `youtube-${id}`,
+    title: rest.length ? rest.join(' - ') : name,
+    artist: rest.length ? first : channel.replace(/( - Topic|VEVO)$/, ''),
+    album: '',
+    coverUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    previewUrl: '',
+    source: 'youtube',
+    videoId: id,
+  };
 }
 
 export async function searchSongVideos(query: string): Promise<SongVideo[]> {

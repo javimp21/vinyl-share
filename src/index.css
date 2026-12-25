@@ -1412,12 +1412,12 @@ input::placeholder {
   margin-inline: 0;
 }
 
-.full-search .row > img {
+.rows-video .row > img {
   width: 92px;
 }
 
 /* Two lines: what tells one version from another is usually at the end */
-.full-search .row b {
+.rows-video .row b {
   display: -webkit-box;
   font-size: 15px;
   line-height: 1.25;

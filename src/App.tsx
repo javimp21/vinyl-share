@@ -19,6 +19,7 @@ import { runDeterministicMp4Export, type StageCaptureController } from './lib/ex
 import { LiveDeck } from './lib/liveDeck';
 import { beginLogin, completeLogin, isTvOffered, readTokens, SPOTIFY_CLIENT_ID } from './lib/spotify';
 import { useTvSession } from './lib/useTvSession';
+import { trackFromVideo } from './lib/youtube';
 import { fetchVinylSuggestion, seedFor, vinylFromSuggestion } from './lib/vinylLook';
 import type {
   AlbumResult,
@@ -605,17 +606,17 @@ export default function App() {
     replaceExportProgress(IDLE_EXPORT);
     setSearchOpen(false);
     setSearchFocused(false);
+    // The song is what they came for: it plays whole right away
+    openFull();
     const seed = seedFor(track.id);
     const reqId = ++selectReqIdRef.current;
 
     // 1. Cover palette first, so record and room change right away
     if (!(await loadTrackLook(track, seed, reqId))) return;
 
-    // Jump to start & play full sequence right away
     timeRef.current = 0;
     setDisplayTime(0);
     audioRef.current?.resetTriggers();
-    setIsPlaying(true);
 
     // 2. Check exhaustive real vinyl pressing via Discogs / MusicBrainz in background
     void runVinylLookup(track, seed);
@@ -980,6 +981,7 @@ export default function App() {
         <FullSong
           title={title}
           artist={selectedTrack.artist}
+          chosenId={selectedTrack.videoId}
           deck={fullDeck}
           deckAreaRef={deckAreaRef}
           onExit={closeFull}
@@ -1071,6 +1073,7 @@ export default function App() {
             onBrowseBack={handleBrowseBack}
             selectedTrackId={selectedTrack?.id}
             onSelectTrack={handleSelectTrack}
+            onSelectVideo={(video) => void handleSelectTrack(trackFromVideo(video))}
             onQuickPick={handleQuickPick}
             busyPick={busyPick}
             pickError={pickError}
@@ -1147,6 +1150,7 @@ export default function App() {
                     maxAudioStartOffset={maxAudioStartOffset}
                     onAudioStartOffsetChange={setAudioStartOffset}
                     localAudio={localAudio}
+                    hasClip={Boolean(selectedTrack?.previewUrl)}
                     onUpload={handleUpload}
                     onClearLocalAudio={handleClearLocalAudio}
                     uploading={uploading}

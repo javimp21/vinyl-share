@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CenterLabelMode, LabelCrop, VinylConfig } from '../types';
-import { loadProxiedImage, proxiedImageUrl } from './palette';
+import { drawSquareCover, loadProxiedImage, proxiedImageUrl } from './palette';
 
 function seededRand(seed: number): () => number {
   let s = (seed || 1337) >>> 0;
@@ -458,7 +458,7 @@ function paintCenterLabel(
       const sy = Math.max(0, Math.min(h - side, crop.cy * h - side / 2));
       ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
     } else {
-      ctx.drawImage(img, 0, 0, size, size);
+      drawSquareCover(ctx, img, size);
     }
   } else if (mode === 'black') {
     const grad = ctx.createRadialGradient(cx * 0.9, cy * 0.85, 24, cx, cy, R);
