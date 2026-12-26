@@ -142,6 +142,7 @@ export const FullSong: React.FC<FullSongProps> = ({
   const introDoneRef = useRef(false);
   const introHoldRef = useRef(false);
   const unlockedRef = useRef(false);
+  const [hasStarted, setHasStarted] = useState(false);
   const videoCacheRef = useRef(new Map<string, SongVideo[]>());
   const prefetchInFlightRef = useRef(new Set<string>());
   const [showVideo, setShowVideo] = useState(false);
@@ -221,6 +222,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     }
     introDoneRef.current = true;
     unlockedRef.current = true;
+    setHasStarted(true);
     introHoldRef.current = true;
     setIntroActive(true);
     try {
@@ -457,6 +459,7 @@ export const FullSong: React.FC<FullSongProps> = ({
       if (next && performance.now() < seekLockUntilRef.current) return;
       if (next?.playing && !next.ended) {
         unlockedRef.current = true;
+        setHasStarted(true);
       }
       deck.setPlayback(
         next && !next.ended
@@ -839,7 +842,7 @@ export const FullSong: React.FC<FullSongProps> = ({
               </div>
             </div>
           )}
-          {!playback && !needsTap && !pressed && !introActive && (
+          {!playback && !needsTap && !pressed && !introActive && !hasStarted && (
             <div className="full-start" role="status">
               <Loader2 size={26} className="spin" aria-hidden="true" />
               <span>{hasAlbum ? 'Reproduciendo álbum…' : 'Reproduciendo canción…'}</span>
@@ -1174,9 +1177,11 @@ const Player: React.FC<PlayerProps> = ({
                   events.current.onAutoStart();
                   return;
                 }
-                events.current.onPlayback(
-                  started ? { playing: now === PLAYING, ended: false, positionSec, durationSec } : null,
-                );
+                if (started) {
+                  events.current.onPlayback({ playing: now === PLAYING, ended: false, positionSec, durationSec });
+                } else if (!unlockedRef.current) {
+                  events.current.onPlayback(null);
+                }
                 const tapWait = unlockedRef.current ? 5500 : TAP_AFTER_MS;
                 if (started || now === BUFFERING) {
                   waitingSince.current = Infinity;
