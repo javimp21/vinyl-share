@@ -151,7 +151,12 @@ export class CameraOrbit {
     this.clampTarget();
   }
 
-  reset(): void {
+  reset(immediate = false): void {
+    if (immediate) {
+      this.blend = 0;
+      this.setActive(false);
+      return;
+    }
     if (!this.active && this.blend <= 0.001) return;
     this.setActive(false);
   }

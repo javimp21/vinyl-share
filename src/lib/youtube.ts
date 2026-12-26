@@ -168,7 +168,14 @@ export interface YoutubePlayer {
 interface YoutubeApi {
   Player: new (
     iframe: HTMLIFrameElement,
-    options: { events: { onReady: () => void; onAutoplayBlocked: () => void; onError: () => void } },
+    options: {
+      events: {
+        onReady: () => void;
+        onStateChange?: (event: { data: number }) => void;
+        onAutoplayBlocked: () => void;
+        onError: () => void;
+      };
+    },
   ) => YoutubePlayer;
 }
 

@@ -38,10 +38,10 @@ const HIDDEN_HAND: HandPoseState = {
 const FRONT: Omit<Shot, 't'> = { target: [-0.02, 0.42, 0.06], distance: 8.7, elevation: 36, azimuth: 0, fov: 28 };
 const FRONT_WITH_SLEEVE: Omit<Shot, 't'> = { ...FRONT, target: [-0.02, 1.2, -0.2], distance: 12.6, elevation: 31 };
 const START_SHOT: Omit<Shot, 't'> = {
-  target: [START_BTN_POS[0], PLINTH_TOP_Y + 0.022, START_BTN_POS[2]],
-  distance: 1.35,
-  elevation: 42,
-  azimuth: 12,
+  target: [START_BTN_POS[0], PLINTH_TOP_Y + 0.032, START_BTN_POS[2]],
+  distance: 1.25,
+  elevation: 24,
+  azimuth: 18,
   fov: 28,
 };
 
@@ -104,7 +104,7 @@ export class LiveDeck {
   pressStart(): void {
     this.pressTimer = 0;
     if (this.focusStart || this.startZoom > 0.2) {
-      this.holdStartCam = 0.44;
+      this.holdStartCam = 0.78;
     }
   }
 
@@ -197,12 +197,12 @@ export class LiveDeck {
     let startButtonPress = 0;
     if (this.pressTimer >= 0) {
       this.pressTimer += dt;
-      if (this.pressTimer < 0.11) {
-        startButtonPress = ease(this.pressTimer / 0.11);
-      } else if (this.pressTimer < 0.16) {
+      if (this.pressTimer < 0.14) {
+        startButtonPress = ease(this.pressTimer / 0.14);
+      } else if (this.pressTimer < 0.34) {
         startButtonPress = 1;
-      } else if (this.pressTimer < 0.38) {
-        startButtonPress = 1 - ease((this.pressTimer - 0.16) / 0.22);
+      } else if (this.pressTimer < 0.62) {
+        startButtonPress = 1 - ease((this.pressTimer - 0.34) / 0.28);
       } else {
         this.pressTimer = -1;
         startButtonPress = 0;

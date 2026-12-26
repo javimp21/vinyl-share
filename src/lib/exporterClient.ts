@@ -9,7 +9,7 @@ export interface StageCaptureController {
   renderFrameToCanvas: (timeSec: number) => HTMLCanvasElement;
   renderFrameToJpeg: (timeSec: number) => Promise<Blob>;
   endExport: () => void;
-  resetOrbit: () => void;
+  resetOrbit: (immediate?: boolean) => void;
 }
 
 export interface RunExportOptions {

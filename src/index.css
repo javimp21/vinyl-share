@@ -195,6 +195,11 @@ a {
   pointer-events: none;
 }
 
+.app[data-view='edit']:not([data-tv]) .frame {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
 .frame.portrait {
   aspect-ratio: 4 / 5;
   width: min(100cqw, 80cqh);
@@ -1429,6 +1434,19 @@ input::placeholder {
   gap: 16px;
   padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
     max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  pointer-events: none;
+}
+
+.full-deck {
+  position: relative;
+}
+
+.full-deck .orbit-reset {
+  pointer-events: auto;
+}
+
+.full:not([data-clean]) > .full-side {
+  pointer-events: auto;
 }
 
 .full-side {
@@ -1651,6 +1669,93 @@ input::placeholder {
   color: var(--ink-2);
 }
 
+/* Live vinyl style editor inside FullSong (no position/transform on .full-side so .full-player stays free) */
+.full[data-disc] {
+  grid-template-rows: minmax(34dvh, 1fr) minmax(0, 56dvh);
+  gap: 0;
+  padding: 0;
+}
+
+.full[data-disc] .full-deck {
+  margin: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 0
+    max(12px, env(safe-area-inset-left));
+}
+
+.full[data-disc] .full-side {
+  display: flex;
+  flex-direction: column;
+  align-content: normal;
+  gap: 0;
+  padding: 16px var(--gutter) max(14px, env(safe-area-inset-bottom));
+  border-radius: 24px 24px 0 0;
+  background: var(--room);
+  box-shadow: 0 -10px 32px rgb(0 0 0 / 0.16);
+  overflow: hidden;
+}
+
+.full-disc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+  padding-bottom: 12px;
+  border-bottom: 1.5px solid var(--line);
+}
+
+.full-disc-head .full-song {
+  min-width: 0;
+}
+
+.full-disc-head .full-song h1 {
+  font-size: clamp(19px, 2vw, 28px);
+  -webkit-line-clamp: 1;
+}
+
+.full-disc-head .full-song p {
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.full-disc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.full-disc-play {
+  width: 44px;
+  padding: 0;
+}
+
+.full-disc {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+  margin-inline: calc(var(--gutter) * -1);
+  padding: 16px var(--gutter) 20px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--track) transparent;
+}
+
+.full-disc > * {
+  flex: none;
+}
+
+.full[data-disc] .full-controls {
+  flex: none;
+  padding-top: 10px;
+  border-top: 1.5px solid var(--line);
+}
+
 /* The song is playing: only the turntable stays */
 .full[data-clean] {
   display: block;
@@ -1699,6 +1804,29 @@ input::placeholder {
   .full[data-video] {
     grid-template: minmax(0, 1fr) / minmax(0, 1fr) clamp(356px, 38vw, 560px);
   }
+
+  .full[data-disc] {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) clamp(360px, 34vw, 460px);
+    gap: 0;
+    padding: 0;
+  }
+
+  .full[data-disc] .full-deck {
+    margin: max(16px, env(safe-area-inset-top)) 0 max(16px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+  }
+
+  .full[data-disc] .full-side {
+    padding: max(22px, env(safe-area-inset-top)) max(var(--gutter), env(safe-area-inset-right))
+      max(18px, env(safe-area-inset-bottom)) var(--gutter);
+    border-radius: 0;
+    box-shadow: none;
+    background: linear-gradient(to right, color-mix(in srgb, var(--room) 0%, transparent), var(--room) 44px);
+  }
+
+  [data-env='desk'] .full[data-disc] .full-side {
+    background: var(--room);
+  }
 }
 
 @media (orientation: landscape) and (max-height: 480px) {
@@ -1711,6 +1839,11 @@ input::placeholder {
     align-items: baseline;
     gap: 8px;
     white-space: nowrap;
+  }
+
+  .full-disc-head .full-song {
+    display: block;
+    white-space: normal;
   }
 
   .full-song h1 {

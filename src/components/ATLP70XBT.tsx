@@ -233,7 +233,7 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
       },
       setStartPress: (depth01: number) => {
         if (startBtnRef.current) {
-          startBtnRef.current.position.y = PLINTH_TOP_Y + 0.022 - depth01 * 0.024;
+          startBtnRef.current.position.y = PLINTH_TOP_Y + 0.028 - depth01 * 0.042;
         }
       },
       setBtLed: (color: 'red' | 'blue', intensity: number) => {
@@ -511,10 +511,16 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
             <ringGeometry args={[0.075, 0.088, 36]} />
             <meshStandardMaterial color="#07080a" roughness={0.9} />
           </mesh>
-          <mesh position={[STOP_BTN_POS[0], PLINTH_TOP_Y + 0.022, STOP_BTN_POS[2]]} castShadow>
-            <cylinderGeometry args={[0.072, 0.076, 0.044, 32]} />
-            <meshStandardMaterial color="#1d1e22" roughness={0.48} metalness={0.18} />
-          </mesh>
+          <group position={[STOP_BTN_POS[0], PLINTH_TOP_Y + 0.028, STOP_BTN_POS[2]]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.072, 0.076, 0.056, 36]} />
+              <meshStandardMaterial color="#272a31" roughness={0.4} metalness={0.26} />
+            </mesh>
+            <mesh position={[0, 0.027, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.068, 0.0042, 10, 36]} />
+              <meshStandardMaterial color="#5e6472" roughness={0.28} metalness={0.55} />
+            </mesh>
+          </group>
           <mesh position={[STOP_BTN_POS[0], PLINTH_TOP_Y + 0.004, STOP_BTN_POS[2] + 0.12]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[0.15, 0.055]} />
             <meshStandardMaterial map={assets.stopLegend} transparent depthWrite={false} />
@@ -522,17 +528,21 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
 
           {/* START button (animated!) */}
           <mesh position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.0025, START_BTN_POS[2]]} rotation={[-Math.PI / 2, 0, 0]}>
-            <ringGeometry args={[0.075, 0.088, 36]} />
+            <ringGeometry args={[0.075, 0.084, 36]} />
             <meshStandardMaterial color="#07080a" roughness={0.9} />
           </mesh>
-          <group ref={startBtnRef} position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.022, START_BTN_POS[2]]}>
+          <mesh position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.0028, START_BTN_POS[2]]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.084, 0.092, 36]} />
+            <meshStandardMaterial color="#565b66" metalness={0.75} roughness={0.35} />
+          </mesh>
+          <group ref={startBtnRef} position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.028, START_BTN_POS[2]]}>
             <mesh castShadow>
-              <cylinderGeometry args={[0.072, 0.076, 0.044, 36]} />
-              <meshStandardMaterial color="#202227" roughness={0.44} metalness={0.22} />
+              <cylinderGeometry args={[0.072, 0.076, 0.056, 36]} />
+              <meshStandardMaterial color="#272a31" roughness={0.4} metalness={0.26} />
             </mesh>
-            <mesh position={[0, 0.021, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.068, 0.0038, 10, 36]} />
-              <meshStandardMaterial color="#383b42" roughness={0.32} metalness={0.45} />
+            <mesh position={[0, 0.027, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.068, 0.0042, 10, 36]} />
+              <meshStandardMaterial color="#5e6472" roughness={0.28} metalness={0.55} />
             </mesh>
           </group>
           <mesh position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.004, START_BTN_POS[2] + 0.12]} rotation={[-Math.PI / 2, 0, 0]}>

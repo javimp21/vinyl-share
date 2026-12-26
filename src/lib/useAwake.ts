@@ -16,10 +16,12 @@ export function useAwake(): { awake: boolean; wake: () => void } {
     wake();
     window.addEventListener('pointermove', wake);
     window.addEventListener('pointerdown', wake);
+    window.addEventListener('touchstart', wake, { passive: true });
     return () => {
       window.clearTimeout(timer.current);
       window.removeEventListener('pointermove', wake);
       window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('touchstart', wake);
     };
   }, [wake]);
 

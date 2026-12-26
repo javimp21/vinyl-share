@@ -7,6 +7,7 @@ import {
   Link2,
   ListVideo,
   Loader2,
+  Palette,
   Pause,
   Play,
   RotateCcw,
@@ -55,6 +56,7 @@ interface FullSongProps {
   onNextTrack?: () => void;
   onChangeTrack: () => void;
   onCopyLink: () => Promise<boolean>;
+  discPanel?: React.ReactNode;
   orbitActive?: boolean;
   onResetOrbit?: () => void;
   onAwaitingStartChange?: (awaiting: boolean) => void;
@@ -78,6 +80,7 @@ export const FullSong: React.FC<FullSongProps> = ({
   onNextTrack,
   onChangeTrack,
   onCopyLink,
+  discPanel,
   orbitActive = false,
   onResetOrbit,
   onAwaitingStartChange,
@@ -101,6 +104,7 @@ export const FullSong: React.FC<FullSongProps> = ({
   const [pressed, setPressed] = useState(false);
   const pressedTimerRef = useRef(0);
   const [showVideo, setShowVideo] = useState(false);
+  const [editingDisc, setEditingDisc] = useState(false);
   const [copied, setCopied] = useState(false);
   const player = useRef<YoutubePlayer | null>(null);
   const ytSearchInputRef = useRef<HTMLInputElement>(null);
@@ -111,8 +115,8 @@ export const FullSong: React.FC<FullSongProps> = ({
   const hasAlbum = trackCount > 1;
   const hasNext = hasAlbum && trackIndex < trackCount - 1 && Boolean(onNextTrack);
   const hasPrev = hasAlbum && trackIndex > 0 && Boolean(onPrevTrack);
-  const clean = !asking && !showVideo;
-  const showingVideo = showVideo && !asking;
+  const clean = !asking && !showVideo && !editingDisc;
+  const showingVideo = showVideo && !asking && !editingDisc;
   const awaitingStartTap = clean && needsTap && !playback;
 
   useEffect(() => {
@@ -137,7 +141,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     deck.pressStart();
     setPressed(true);
     window.clearTimeout(pressedTimerRef.current);
-    pressedTimerRef.current = window.setTimeout(() => setPressed(false), 1200);
+    pressedTimerRef.current = window.setTimeout(() => setPressed(false), 1400);
   }, [deck]);
 
   const handleNeedsTap = useCallback((next: boolean) => {
@@ -184,6 +188,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     setSearching(false);
     setError('');
     setAsking(false);
+    setEditingDisc(false);
     setVideoId(id);
   };
 
@@ -269,15 +274,31 @@ export const FullSong: React.FC<FullSongProps> = ({
     else player.current?.playVideo();
   }, [playback?.ended, playback?.playing, replay]);
 
-  const keyStateRef = useRef({ onExit, togglePlay, wake, hasPrev, hasNext, onPrevTrack, onNextTrack });
-  keyStateRef.current = { onExit, togglePlay, wake, hasPrev, hasNext, onPrevTrack, onNextTrack };
+  const keyStateRef = useRef({
+    clean,
+    onExit,
+    togglePlay,
+    wake,
+    hasPrev,
+    hasNext,
+    onPrevTrack,
+    onNextTrack,
+  });
+  keyStateRef.current = { clean, onExit, togglePlay, wake, hasPrev, hasNext, onPrevTrack, onNextTrack };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = keyStateRef.current;
       const onControl = ['BUTTON', 'INPUT', 'A'].includes((e.target as HTMLElement | null)?.tagName ?? '');
-      if (e.key === 'Escape') s.onExit();
-      else if (e.key === 'ArrowRight' && !onControl && s.hasNext) s.onNextTrack?.();
+      if (e.key === 'Escape') {
+        if (!s.clean) {
+          setEditingDisc(false);
+          setAsking(false);
+          setShowVideo(false);
+        } else {
+          s.onExit();
+        }
+      } else if (e.key === 'ArrowRight' && !onControl && s.hasNext) s.onNextTrack?.();
       else if (e.key === 'ArrowLeft' && !onControl && s.hasPrev) s.onPrevTrack?.();
       else if (e.key === ' ' && !onControl) {
         e.preventDefault();
@@ -303,6 +324,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     }
     setVideoId('');
     setShowVideo(false);
+    setEditingDisc(false);
     setAsking(true);
     setError(message);
   };
@@ -321,7 +343,14 @@ export const FullSong: React.FC<FullSongProps> = ({
   };
 
   const another = (
-    <button type="button" className="btn" onClick={() => setAsking((a) => !a)}>
+    <button
+      type="button"
+      className="btn"
+      onClick={() => {
+        setEditingDisc(false);
+        setAsking((a) => !a);
+      }}
+    >
       <ListVideo size={18} aria-hidden="true" /> {asking ? 'Volver' : 'Otro vídeo'}
     </button>
   );
@@ -351,15 +380,50 @@ export const FullSong: React.FC<FullSongProps> = ({
       className="full"
       data-clean={clean || undefined}
       data-video={showingVideo || undefined}
+      data-disc={editingDisc || undefined}
       data-awake={awake || !playback?.playing || playback?.ended || undefined}
     >
-      <div className="full-deck" ref={deckAreaRef} />
+      <div className="full-deck" ref={deckAreaRef}>
+        {!clean && orbitActive && onResetOrbit && (
+          <button type="button" className="btn orbit-reset" onClick={onResetOrbit}>
+            <Compass size={16} aria-hidden="true" /> Centrar
+          </button>
+        )}
+      </div>
       <div className="full-side">
-        {!clean && (
-          <div className="full-song">
-            <h1>{title}</h1>
-            <p>{artist}</p>
+        {editingDisc ? (
+          <div className="full-disc-head">
+            <div className="full-song">
+              <h1>{title}</h1>
+              <p>{artist}</p>
+            </div>
+            <div className="full-disc-actions">
+              {playback && (
+                <button
+                  type="button"
+                  className="btn full-disc-play"
+                  aria-label={playback.playing ? 'Pausar' : 'Reproducir'}
+                  onClick={togglePlay}
+                >
+                  {playback.playing ? (
+                    <Pause size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                  ) : (
+                    <Play size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                  )}
+                </button>
+              )}
+              <button type="button" className="btn btn-solid" onClick={() => setEditingDisc(false)}>
+                Listo
+              </button>
+            </div>
           </div>
+        ) : (
+          !clean && (
+            <div className="full-song">
+              <h1>{title}</h1>
+              <p>{artist}</p>
+            </div>
+          )
         )}
         {videoId && (
           <Player
@@ -372,6 +436,7 @@ export const FullSong: React.FC<FullSongProps> = ({
             onError={onError}
           />
         )}
+        {editingDisc && discPanel && <div className="full-disc">{discPanel}</div>}
         {asking && (
           <div className="full-search">
             <form
@@ -433,38 +498,48 @@ export const FullSong: React.FC<FullSongProps> = ({
             )}
           </div>
         )}
-        {!clean && (
-          <>
-            <div className="full-controls">
-              {showingVideo && (
-                <button type="button" className="btn btn-solid" onClick={() => setShowVideo(false)}>
-                  Solo el tocadiscos
-                </button>
-              )}
-              {videoId && another}
-              {videoId && asking && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setAsking(false);
-                    setShowVideo(true);
-                  }}
-                >
-                  <Youtube size={18} aria-hidden="true" /> Ver vídeo
-                </button>
-              )}
-              {changeBtn}
-              {editVideoBtn}
-            </div>
-            <small>
-              Suena en YouTube, con sus{' '}
-              <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">
-                condiciones de uso
-              </a>
-              .
-            </small>
-          </>
+        {editingDisc ? (
+          <div className="full-controls">
+            <button type="button" className="btn" aria-pressed={showSleeve} onClick={onToggleSleeve}>
+              <Disc3 size={18} aria-hidden="true" /> Funda
+            </button>
+            {copyBtn}
+            {editVideoBtn}
+          </div>
+        ) : (
+          !clean && (
+            <>
+              <div className="full-controls">
+                {showingVideo && (
+                  <button type="button" className="btn btn-solid" onClick={() => setShowVideo(false)}>
+                    Solo el tocadiscos
+                  </button>
+                )}
+                {videoId && another}
+                {videoId && asking && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setAsking(false);
+                      setShowVideo(true);
+                    }}
+                  >
+                    <Youtube size={18} aria-hidden="true" /> Ver vídeo
+                  </button>
+                )}
+                {changeBtn}
+                {editVideoBtn}
+              </div>
+              <small>
+                Suena en YouTube, con sus{' '}
+                <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">
+                  condiciones de uso
+                </a>
+                .
+              </small>
+            </>
+          )
         )}
       </div>
       {clean && (
@@ -567,6 +642,20 @@ export const FullSong: React.FC<FullSongProps> = ({
             <button type="button" className="btn" aria-pressed={showSleeve} onClick={onToggleSleeve}>
               <Disc3 size={18} aria-hidden="true" /> Funda
             </button>
+            {discPanel && (
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={editingDisc}
+                onClick={() => {
+                  setAsking(false);
+                  setShowVideo(false);
+                  setEditingDisc(true);
+                }}
+              >
+                <Palette size={18} aria-hidden="true" /> Vinilo
+              </button>
+            )}
             {orbitActive && onResetOrbit && (
               <button type="button" className="btn" onClick={onResetOrbit}>
                 <Compass size={18} aria-hidden="true" /> Centrar
@@ -655,6 +744,12 @@ const Player: React.FC<PlayerProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef(state);
+  const prevStateRef = useRef(state);
+  const tapFiredRef = useRef(false);
+  if (state === 'tap' && prevStateRef.current !== 'tap') {
+    tapFiredRef.current = false;
+  }
+  prevStateRef.current = state;
   stateRef.current = state;
   const events = useRef({ onError, onPlayback, onNeedsTap, onTapStart });
   events.current = { onError, onPlayback, onNeedsTap, onTapStart };
@@ -690,6 +785,11 @@ const Player: React.FC<PlayerProps> = ({
     let alive = true;
     let poll = 0;
     let ytPlayer: YoutubePlayer | null = null;
+    const fireTapStartOnce = () => {
+      if (tapFiredRef.current) return;
+      tapFiredRef.current = true;
+      events.current.onTapStart();
+    };
     loadYoutube().then(
       (YT) => {
         if (!alive) return;
@@ -731,6 +831,14 @@ const Player: React.FC<PlayerProps> = ({
                 }
               }, 400);
             },
+            onStateChange: (ev) => {
+              if (!alive) return;
+              if (stateRef.current === 'tap' && (ev.data === PLAYING || ev.data === BUFFERING)) {
+                fireTapStartOnce();
+                waitingSince.current = Infinity;
+                events.current.onNeedsTap(false);
+              }
+            },
             onAutoplayBlocked: () => alive && events.current.onNeedsTap(true),
             onError: () =>
               alive && events.current.onError('Ese vídeo no se puede ver fuera de YouTube. Elige otro.'),
@@ -744,7 +852,7 @@ const Player: React.FC<PlayerProps> = ({
     let tapped = 0;
     const onBlur = () => {
       if (stateRef.current === 'tap' && host.contains(document.activeElement)) {
-        events.current.onTapStart();
+        fireTapStartOnce();
         waitingSince.current = performance.now();
         tapped = window.setTimeout(() => events.current.onNeedsTap(false), 500);
       }

@@ -146,102 +146,174 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
     }, [onOrbitChange]);
 
     useEffect(() => {
-      if (!interactive) orbitRef.current?.reset();
+      if (!interactive) orbitRef.current?.reset(true);
     }, [interactive]);
 
-    // Interactive orbit / zoom / pan gestures (1-finger orbit, 2-finger pinch+pan, right/Shift drag pan, wheel zoom)
+    // Separated Touch + Safari Gesture + Mouse/Wheel handlers so iOS Safari never leaks a ghost pointer
+    // or hijacks 2-finger pinch to zoom the page instead of the 3D render.
     useEffect(() => {
       const el = gl.domElement;
       el.style.touchAction = interactive ? 'none' : 'manipulation';
       if (!interactive) return;
 
       const host = el.closest('.canvas-host');
-      const pointers = new Map<number, { x: number; y: number }>();
-      let downAt = 0;
-      let downPos = { x: 0, y: 0 };
-      let maxTravel = 0;
-      let suppressContextMenu = false;
-      let isRightDrag = false;
+      let lastTouchAt = 0;
       let lastTapAt = 0;
 
-      const getTwoPoints = () => {
-        const vals = Array.from(pointers.values());
-        return vals.length >= 2 ? [vals[0], vals[1]] : null;
+      // Touch state (always read straight from e.touches)
+      let touchMode: 'none' | 'orbit' | 'pinch' = 'none';
+      let touchDownAt = 0;
+      let touchDownPos = { x: 0, y: 0 };
+      let touchLast = { x: 0, y: 0 };
+      let touchMaxTravel = 0;
+      let lastPinchDist = 0;
+      let lastPinchMid = { x: 0, y: 0 };
+
+      const handleTap = (x: number, y: number) => {
+        const now = performance.now();
+        if (now - lastTapAt < 300 && orbitRef.current?.isActive()) {
+          orbitRef.current.reset();
+          lastTapAt = 0;
+        } else {
+          lastTapAt = now;
+          onStageTapRef.current?.(x, y);
+        }
       };
 
-      const onPointerDown = (e: PointerEvent) => {
+      const onTouchStart = (e: TouchEvent) => {
         if (exportSizeRef.current) return;
-        if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
-        el.setPointerCapture?.(e.pointerId);
-        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers.size === 1) {
-          downAt = performance.now();
-          downPos = { x: e.clientX, y: e.clientY };
-          maxTravel = 0;
-          isRightDrag = e.pointerType === 'mouse' && e.button === 2;
-        } else {
-          maxTravel = 999; // multi-touch is never a tap
+        e.preventDefault();
+        lastTouchAt = performance.now();
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          touchMode = 'orbit';
+          touchDownAt = lastTouchAt;
+          touchDownPos = { x: t.clientX, y: t.clientY };
+          touchLast = { x: t.clientX, y: t.clientY };
+          touchMaxTravel = 0;
+        } else if (e.touches.length >= 2) {
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          touchMode = 'pinch';
+          touchMaxTravel = 999;
+          lastPinchDist = Math.max(16, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          lastPinchMid = { x: (t0.clientX + t1.clientX) * 0.5, y: (t0.clientY + t1.clientY) * 0.5 };
         }
         host?.setAttribute('data-dragging', 'true');
       };
 
-      const onPointerMove = (e: PointerEvent) => {
+      const onTouchMove = (e: TouchEvent) => {
         if (exportSizeRef.current) return;
-        const prev = pointers.get(e.pointerId);
-        if (!prev) return;
-        const curr = { x: e.clientX, y: e.clientY };
+        e.preventDefault();
+        lastTouchAt = performance.now();
         const orbit = orbitRef.current!;
 
-        if (pointers.size === 1) {
-          const dx = curr.x - prev.x;
-          const dy = curr.y - prev.y;
-          maxTravel = Math.max(maxTravel, Math.hypot(curr.x - downPos.x, curr.y - downPos.y));
-          if (isRightDrag || e.shiftKey) {
-            if (isRightDrag && maxTravel > 4) suppressContextMenu = true;
-            orbit.panBy(dx, dy, el.clientHeight || 1, camera.fov || 28, envRef.current);
-          } else {
-            orbit.orbitBy(-dx * 0.0068, dy * 0.006, envRef.current);
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          if (touchMode !== 'orbit') {
+            touchMode = 'orbit';
+            touchLast = { x: t.clientX, y: t.clientY };
+            touchMaxTravel = 999;
+            return;
           }
-          pointers.set(e.pointerId, curr);
-        } else if (pointers.size >= 2) {
-          const pairBefore = getTwoPoints();
-          pointers.set(e.pointerId, curr);
-          const pairAfter = getTwoPoints();
-          if (pairBefore && pairAfter) {
-            const [a0, b0] = pairBefore;
-            const [a1, b1] = pairAfter;
-            const d0 = Math.max(12, Math.hypot(b0.x - a0.x, b0.y - a0.y));
-            const d1 = Math.max(12, Math.hypot(b1.x - a1.x, b1.y - a1.y));
-            orbit.zoomBy(Math.log(d0 / d1), envRef.current);
-            const mx0 = (a0.x + b0.x) * 0.5;
-            const my0 = (a0.y + b0.y) * 0.5;
-            const mx1 = (a1.x + b1.x) * 0.5;
-            const my1 = (a1.y + b1.y) * 0.5;
-            orbit.panBy(mx1 - mx0, my1 - my0, el.clientHeight || 1, camera.fov || 28, envRef.current);
+          const dx = t.clientX - touchLast.x;
+          const dy = t.clientY - touchLast.y;
+          touchMaxTravel = Math.max(
+            touchMaxTravel,
+            Math.hypot(t.clientX - touchDownPos.x, t.clientY - touchDownPos.y),
+          );
+          orbit.orbitBy(-dx * 0.007, dy * 0.006, envRef.current);
+          touchLast = { x: t.clientX, y: t.clientY };
+        } else if (e.touches.length >= 2) {
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          const dist = Math.max(16, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          const mid = { x: (t0.clientX + t1.clientX) * 0.5, y: (t0.clientY + t1.clientY) * 0.5 };
+          if (touchMode !== 'pinch') {
+            touchMode = 'pinch';
+            touchMaxTravel = 999;
+            lastPinchDist = dist;
+            lastPinchMid = mid;
+            return;
           }
+          const logDelta = Math.log(lastPinchDist / dist) * 1.25;
+          orbit.zoomBy(logDelta, envRef.current);
+          orbit.panBy(mid.x - lastPinchMid.x, mid.y - lastPinchMid.y, el.clientHeight || 1, camera.fov || 28, envRef.current);
+          lastPinchDist = dist;
+          lastPinchMid = mid;
         }
       };
 
-      const onPointerUp = (e: PointerEvent) => {
-        const had = pointers.delete(e.pointerId);
-        if (el.hasPointerCapture?.(e.pointerId)) {
-          el.releasePointerCapture(e.pointerId);
-        }
-        if (pointers.size === 0) {
+      const onTouchEnd = (e: TouchEvent) => {
+        lastTouchAt = performance.now();
+        if (e.touches.length === 0) {
           host?.removeAttribute('data-dragging');
-          const elapsed = performance.now() - downAt;
-          if (had && !isRightDrag && maxTravel < 6 && elapsed < 320 && !exportSizeRef.current) {
-            const now = performance.now();
-            if (now - lastTapAt < 300 && orbitRef.current?.isActive()) {
-              orbitRef.current.reset();
-              lastTapAt = 0;
-            } else {
-              lastTapAt = now;
-              onStageTapRef.current?.(e.clientX, e.clientY);
-            }
+          const elapsed = lastTouchAt - touchDownAt;
+          if (touchMode === 'orbit' && touchMaxTravel < 8 && elapsed < 320 && !exportSizeRef.current) {
+            const t = e.changedTouches[0];
+            if (t) handleTap(t.clientX, t.clientY);
           }
-          isRightDrag = false;
+          touchMode = 'none';
+        } else if (e.touches.length === 1) {
+          const t = e.touches[0];
+          touchMode = 'orbit';
+          touchLast = { x: t.clientX, y: t.clientY };
+          touchMaxTravel = 999;
         }
+      };
+
+      const preventGesture = (e: Event) => {
+        e.preventDefault();
+      };
+
+      // Desktop mouse state
+      let mouseActive = false;
+      let mouseRight = false;
+      let mouseDownAt = 0;
+      let mouseDownPos = { x: 0, y: 0 };
+      let mouseLast = { x: 0, y: 0 };
+      let mouseMaxTravel = 0;
+      let suppressContextMenu = false;
+
+      const onMouseDown = (e: MouseEvent) => {
+        if (exportSizeRef.current || performance.now() - lastTouchAt < 700) return;
+        if (e.button !== 0 && e.button !== 2) return;
+        mouseActive = true;
+        mouseRight = e.button === 2;
+        mouseDownAt = performance.now();
+        mouseDownPos = { x: e.clientX, y: e.clientY };
+        mouseLast = { x: e.clientX, y: e.clientY };
+        mouseMaxTravel = 0;
+        host?.setAttribute('data-dragging', 'true');
+      };
+
+      const onMouseMove = (e: MouseEvent) => {
+        if (!mouseActive || exportSizeRef.current) return;
+        const dx = e.clientX - mouseLast.x;
+        const dy = e.clientY - mouseLast.y;
+        mouseMaxTravel = Math.max(
+          mouseMaxTravel,
+          Math.hypot(e.clientX - mouseDownPos.x, e.clientY - mouseDownPos.y),
+        );
+        const orbit = orbitRef.current!;
+        if (mouseRight || e.shiftKey) {
+          if (mouseRight && mouseMaxTravel > 4) suppressContextMenu = true;
+          orbit.panBy(dx, dy, el.clientHeight || 1, camera.fov || 28, envRef.current);
+        } else {
+          orbit.orbitBy(-dx * 0.0068, dy * 0.006, envRef.current);
+        }
+        mouseLast = { x: e.clientX, y: e.clientY };
+      };
+
+      const onMouseUp = (e: MouseEvent) => {
+        if (!mouseActive) return;
+        mouseActive = false;
+        host?.removeAttribute('data-dragging');
+        const elapsed = performance.now() - mouseDownAt;
+        if (!mouseRight && mouseMaxTravel < 6 && elapsed < 320 && !exportSizeRef.current) {
+          handleTap(e.clientX, e.clientY);
+        }
+        mouseRight = false;
       };
 
       const onWheel = (e: WheelEvent) => {
@@ -257,18 +329,30 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         }
       };
 
-      el.addEventListener('pointerdown', onPointerDown);
-      el.addEventListener('pointermove', onPointerMove);
-      el.addEventListener('pointerup', onPointerUp);
-      el.addEventListener('pointercancel', onPointerUp);
+      el.addEventListener('touchstart', onTouchStart, { passive: false });
+      el.addEventListener('touchmove', onTouchMove, { passive: false });
+      el.addEventListener('touchend', onTouchEnd);
+      el.addEventListener('touchcancel', onTouchEnd);
+      el.addEventListener('gesturestart', preventGesture, { passive: false });
+      el.addEventListener('gesturechange', preventGesture, { passive: false });
+      el.addEventListener('gestureend', preventGesture, { passive: false });
+      el.addEventListener('mousedown', onMouseDown);
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
       el.addEventListener('wheel', onWheel, { passive: false });
       el.addEventListener('contextmenu', onContextMenu);
       return () => {
         host?.removeAttribute('data-dragging');
-        el.removeEventListener('pointerdown', onPointerDown);
-        el.removeEventListener('pointermove', onPointerMove);
-        el.removeEventListener('pointerup', onPointerUp);
-        el.removeEventListener('pointercancel', onPointerUp);
+        el.removeEventListener('touchstart', onTouchStart);
+        el.removeEventListener('touchmove', onTouchMove);
+        el.removeEventListener('touchend', onTouchEnd);
+        el.removeEventListener('touchcancel', onTouchEnd);
+        el.removeEventListener('gesturestart', preventGesture);
+        el.removeEventListener('gesturechange', preventGesture);
+        el.removeEventListener('gestureend', preventGesture);
+        el.removeEventListener('mousedown', onMouseDown);
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
         el.removeEventListener('wheel', onWheel);
         el.removeEventListener('contextmenu', onContextMenu);
       };
@@ -497,8 +581,8 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         setSize(w, h, false);
         prevRef.current = null;
       },
-      resetOrbit: () => {
-        orbitRef.current?.reset();
+      resetOrbit: (immediate = false) => {
+        orbitRef.current?.reset(immediate);
       },
     }));
 

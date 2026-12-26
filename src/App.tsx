@@ -634,13 +634,17 @@ export default function App() {
   };
 
   const openFull = useCallback(() => {
+    stageRef.current?.resetOrbit(true);
     setIsPlaying(false);
     audioRef.current?.stopMusic();
     setFullLights(false);
     setFullDeck(new LiveDeck());
     setFullOpen(true);
   }, []);
-  const closeFull = useCallback(() => setFullOpen(false), []);
+  const closeFull = useCallback(() => {
+    stageRef.current?.resetOrbit(true);
+    setFullOpen(false);
+  }, []);
 
   const handleSelectTrack = useCallback(
     async (
@@ -1002,6 +1006,7 @@ export default function App() {
       void beginLogin();
       return;
     }
+    stageRef.current?.resetOrbit(true);
     setIsPlaying(false);
     audioRef.current?.stopMusic();
     setTvOpen(true);
@@ -1009,6 +1014,7 @@ export default function App() {
 
   const closeTv = useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen();
+    stageRef.current?.resetOrbit(true);
     setTvOpen(false);
   }, []);
 
@@ -1136,18 +1142,24 @@ export default function App() {
 
   const tvAwaitingStart = tvOpen && tv.needsTap && !tv.problem;
   const stageInteractive =
-    !isExporting && !fullAwaitingStart && !tvAwaitingStart && !(showSearch && searchExpanded);
+    !isExporting &&
+    (live ? !fullAwaitingStart && !tvAwaitingStart : !hasMusic && !searchExpanded);
 
-  const handleStageTap = useCallback(
-    (clientX: number, clientY: number) => {
-      if (live || isExporting) return;
-      const r = frameElRef.current?.getBoundingClientRect();
-      if (!r) return;
-      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-        handleTogglePlay();
-      }
-    },
-    [handleTogglePlay, isExporting, live],
+  const discTab = (
+    <DiscTab
+      vinylConfig={vinylConfig}
+      coverUrl={selectedTrack?.coverUrl}
+      variants={detectedVariants}
+      loadingVariants={loadingVinylInfo}
+      onApplyVariant={handleApplyVariant}
+      onVinylConfigChange={(patch) => setVinylConfig((prev) => ({ ...prev, ...patch }))}
+      onToggleDiscPhotoKind={handleToggleDiscPhotoKind}
+      onRestoreCoverPalette={handleRestoreCoverPalette}
+      sceneConfig={sceneConfig}
+      onSceneConfigChange={patchScene}
+      onApplyDiscogsUrl={handleApplyDiscogsUrl}
+      keyForms={keyForms}
+    />
   );
 
   return (
@@ -1174,7 +1186,6 @@ export default function App() {
           liveDeck={tvOpen ? tv.deck : fullOpen ? fullDeck : null}
           interactive={stageInteractive}
           onOrbitChange={setOrbitActive}
-          onStageTap={handleStageTap}
         />
       </div>
 
@@ -1205,10 +1216,12 @@ export default function App() {
           onPrevTrack={queueIndex > 0 ? () => selectQueueIndex(queueIndex - 1) : undefined}
           onNextTrack={queueIndex < queue.length - 1 ? () => selectQueueIndex(queueIndex + 1) : undefined}
           onChangeTrack={() => {
+            stageRef.current?.resetOrbit(true);
             setFullOpen(false);
             setSearchOpen(true);
           }}
           onCopyLink={copyShareLink}
+          discPanel={discTab}
           orbitActive={orbitActive}
           onResetOrbit={() => stageRef.current?.resetOrbit()}
           onAwaitingStartChange={setFullAwaitingStart}
@@ -1268,6 +1281,9 @@ export default function App() {
             tabIndex={0}
             aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
             aria-disabled={isExporting}
+            onClick={() => {
+              if (!live && !isExporting && hasMusic) handleTogglePlay();
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleTogglePlay();
             }}
@@ -1346,22 +1362,7 @@ export default function App() {
                 ))}
               </div>
               <div className="tab-panel" id="tab-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} key={tab}>
-                {tab === 'disc' && (
-                  <DiscTab
-                    vinylConfig={vinylConfig}
-                    coverUrl={selectedTrack?.coverUrl}
-                    variants={detectedVariants}
-                    loadingVariants={loadingVinylInfo}
-                    onApplyVariant={handleApplyVariant}
-                    onVinylConfigChange={(patch) => setVinylConfig((prev) => ({ ...prev, ...patch }))}
-                    onToggleDiscPhotoKind={handleToggleDiscPhotoKind}
-                    onRestoreCoverPalette={handleRestoreCoverPalette}
-                    sceneConfig={sceneConfig}
-                    onSceneConfigChange={patchScene}
-                    onApplyDiscogsUrl={handleApplyDiscogsUrl}
-                    keyForms={keyForms}
-                  />
-                )}
+                {tab === 'disc' && discTab}
                 {tab === 'scene' && (
                   <SceneTab
                     sceneConfig={sceneConfig}
