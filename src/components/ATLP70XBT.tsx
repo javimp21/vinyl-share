@@ -156,40 +156,62 @@ function createControlLegendTexture(text: string, width = 256, height = 96, font
 
 function createBtIconTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
+  canvas.width = 256;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 128, 128);
+  ctx.clearRect(0, 0, 256, 256);
   ctx.strokeStyle = 'rgba(242,244,247,0.92)';
-  ctx.lineWidth = 8;
+  ctx.lineWidth = 16;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(46, 44);
-  ctx.lineTo(82, 82);
-  ctx.lineTo(64, 102);
-  ctx.lineTo(64, 26);
-  ctx.lineTo(82, 46);
-  ctx.lineTo(46, 84);
+  ctx.moveTo(92, 88);
+  ctx.lineTo(164, 164);
+  ctx.lineTo(128, 204);
+  ctx.lineTo(128, 52);
+  ctx.lineTo(164, 92);
+  ctx.lineTo(92, 168);
   ctx.stroke();
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }
 
 function createFrontBadgeTexture(text: string, color = '#1b1d20'): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 80;
+  canvas.width = 1024;
+  canvas.height = 160;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 512, 80);
+  ctx.clearRect(0, 0, 1024, 160);
   ctx.fillStyle = color;
-  ctx.font = '600 34px "Instrument Sans", system-ui, sans-serif';
+  ctx.font = '600 68px "Instrument Sans", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 256, 42);
+  ctx.fillText(text, 512, 84);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function createRearPanelTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 140;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 1024, 140);
+  ctx.fillStyle = 'rgba(235,238,242,0.85)';
+  ctx.font = '600 28px "Instrument Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Left->right from behind the turntable (looking toward +Z) maps to +X -> -X in local space
+  ctx.fillText('DC IN 12V', 165, 36);
+  ctx.fillText('R    OUTPUT    L', 530, 36);
+  ctx.fillText('PHONO   LINE', 835, 36);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -198,7 +220,7 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
     const platterRef = useRef<THREE.Group>(null);
     const armYawRef = useRef<THREE.Group>(null);
     const armLiftRef = useRef<THREE.Group>(null);
-    const startBtnRef = useRef<THREE.Mesh>(null);
+    const startBtnRef = useRef<THREE.Group>(null);
     const btLedMatRef = useRef<THREE.MeshStandardMaterial>(null);
 
     useImperativeHandle(ref, () => ({
@@ -211,7 +233,7 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
       },
       setStartPress: (depth01: number) => {
         if (startBtnRef.current) {
-          startBtnRef.current.position.y = PLINTH_TOP_Y + 0.022 - depth01 * 0.018;
+          startBtnRef.current.position.y = PLINTH_TOP_Y + 0.022 - depth01 * 0.024;
         }
       },
       setBtLed: (color: 'red' | 'blue', intensity: number) => {
@@ -274,13 +296,14 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
         armTubeGeo,
         plinthGrain: createPlinthGrainTexture(),
         slipmatTex: createSlipmatTexture(),
-        speedLegend: createControlLegendTexture('SPEED', 180, 60, 28),
-        rpmLegend: createControlLegendTexture('33   45', 220, 60, 28),
-        stopLegend: createControlLegendTexture('STOP', 160, 60, 28),
-        startLegend: createControlLegendTexture('START', 180, 60, 28),
+        speedLegend: createControlLegendTexture('SPEED', 360, 120, 56),
+        rpmLegend: createControlLegendTexture('33   45', 440, 120, 56),
+        stopLegend: createControlLegendTexture('STOP', 320, 120, 56),
+        startLegend: createControlLegendTexture('START', 360, 120, 56),
         btIcon: createBtIconTexture(),
         frontLogo: createFrontBadgeTexture('audio-technica'),
         frontModel: createFrontBadgeTexture('AT-LP70XBT'),
+        rearPanelLegend: createRearPanelTexture(),
       };
     }, []);
 
@@ -299,6 +322,7 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
         assets.btIcon.dispose();
         assets.frontLogo.dispose();
         assets.frontModel.dispose();
+        assets.rearPanelLegend.dispose();
       };
     }, [assets]);
 
@@ -312,17 +336,23 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
 
     return (
       <group name="turntable-world">
-        {/* Rubber isolator feet */}
+        {/* Rubber isolator feet with brushed trim rings */}
         {[
           [-1.62, 0.04, -1.25],
           [1.62, 0.04, -1.25],
           [-1.62, 0.04, 1.25],
           [1.62, 0.04, 1.25],
         ].map(([x, y, z], i) => (
-          <mesh key={i} position={[x, y, z]} castShadow receiveShadow>
-            <cylinderGeometry args={[0.18, 0.20, 0.08, 24]} />
-            <meshStandardMaterial color="#111214" roughness={0.85} />
-          </mesh>
+          <group key={i}>
+            <mesh position={[x, y, z]} castShadow receiveShadow>
+              <cylinderGeometry args={[0.18, 0.20, 0.08, 24]} />
+              <meshStandardMaterial color="#111214" roughness={0.85} />
+            </mesh>
+            <mesh position={[x, 0.072, z]}>
+              <cylinderGeometry args={[0.195, 0.195, 0.014, 32]} />
+              <meshStandardMaterial color="#9ba0a8" metalness={0.85} roughness={0.3} />
+            </mesh>
+          </group>
         ))}
 
         {/* Brushed silver lower chassis skirt */}
@@ -351,6 +381,64 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
           <planeGeometry args={[0.68, 0.11]} />
           <meshStandardMaterial map={assets.frontModel} transparent depthWrite={false} roughness={0.5} />
         </mesh>
+
+        {/* Rear I/O panel (RCA L/R, PHONO/LINE switch, DC IN 12V) */}
+        <group position={[0, 0.27, -PLINTH_DEPTH / 2 - 0.008]} name="rear-io-panel">
+          <mesh>
+            <boxGeometry args={[1.65, 0.17, 0.018]} />
+            <meshStandardMaterial color="#0e0f11" roughness={0.72} metalness={0.18} />
+          </mesh>
+          <mesh position={[0, 0.048, -0.011]} rotation={[0, Math.PI, 0]}>
+            <planeGeometry args={[1.56, 0.21]} />
+            <meshStandardMaterial map={assets.rearPanelLegend} transparent depthWrite={false} roughness={0.6} />
+          </mesh>
+          {/* Gold-plated RCA jacks: L (white insulator) and R (red insulator) */}
+          {[
+            { x: -0.14, ring: '#f0efe9' },
+            { x: 0.08, ring: '#c92530' },
+          ].map(({ x, ring }) => (
+            <group key={x} position={[x, -0.018, -0.024]} rotation={[Math.PI / 2, 0, 0]}>
+              <mesh>
+                <cylinderGeometry args={[0.042, 0.042, 0.04, 24]} />
+                <meshStandardMaterial color="#d4af37" metalness={0.95} roughness={0.2} />
+              </mesh>
+              <mesh position={[0, -0.016, 0]}>
+                <cylinderGeometry args={[0.032, 0.032, 0.012, 24]} />
+                <meshStandardMaterial color={ring} roughness={0.42} />
+              </mesh>
+              <mesh position={[0, -0.021, 0]}>
+                <cylinderGeometry args={[0.014, 0.014, 0.008, 16]} />
+                <meshStandardMaterial color="#0a0a0c" roughness={0.9} />
+              </mesh>
+            </group>
+          ))}
+          {/* PHONO / LINE slide switch */}
+          <group position={[-0.52, -0.018, -0.012]}>
+            <mesh>
+              <boxGeometry args={[0.18, 0.056, 0.012]} />
+              <meshStandardMaterial color="#050507" roughness={0.9} />
+            </mesh>
+            <mesh position={[0.042, 0, -0.018]}>
+              <boxGeometry args={[0.068, 0.042, 0.032]} />
+              <meshStandardMaterial color="#23252a" roughness={0.55} metalness={0.2} />
+            </mesh>
+          </group>
+          {/* DC 12V power input barrel */}
+          <group position={[0.56, -0.018, -0.016]} rotation={[Math.PI / 2, 0, 0]}>
+            <mesh>
+              <cylinderGeometry args={[0.036, 0.036, 0.022, 24]} />
+              <meshStandardMaterial color="#1a1c20" roughness={0.5} metalness={0.25} />
+            </mesh>
+            <mesh position={[0, -0.012, 0]}>
+              <cylinderGeometry args={[0.02, 0.02, 0.008, 20]} />
+              <meshStandardMaterial color="#070709" roughness={0.95} />
+            </mesh>
+            <mesh position={[0, -0.008, 0]}>
+              <cylinderGeometry args={[0.007, 0.007, 0.024, 12]} />
+              <meshStandardMaterial color="#dce0e6" metalness={0.95} roughness={0.18} />
+            </mesh>
+          </group>
+        </group>
 
         {/* Platter + felt slipmat group (rotates during playback) */}
         <group ref={platterRef} position={PLATTER_POS} name="platter-assembly">
@@ -419,6 +507,10 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
           </mesh>
 
           {/* STOP button */}
+          <mesh position={[STOP_BTN_POS[0], PLINTH_TOP_Y + 0.0025, STOP_BTN_POS[2]]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.075, 0.088, 36]} />
+            <meshStandardMaterial color="#07080a" roughness={0.9} />
+          </mesh>
           <mesh position={[STOP_BTN_POS[0], PLINTH_TOP_Y + 0.022, STOP_BTN_POS[2]]} castShadow>
             <cylinderGeometry args={[0.072, 0.076, 0.044, 32]} />
             <meshStandardMaterial color="#1d1e22" roughness={0.48} metalness={0.18} />
@@ -429,14 +521,20 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
           </mesh>
 
           {/* START button (animated!) */}
-          <mesh
-            ref={startBtnRef}
-            position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.022, START_BTN_POS[2]]}
-            castShadow
-          >
-            <cylinderGeometry args={[0.072, 0.076, 0.044, 32]} />
-            <meshStandardMaterial color="#1d1e22" roughness={0.48} metalness={0.18} />
+          <mesh position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.0025, START_BTN_POS[2]]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.075, 0.088, 36]} />
+            <meshStandardMaterial color="#07080a" roughness={0.9} />
           </mesh>
+          <group ref={startBtnRef} position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.022, START_BTN_POS[2]]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.072, 0.076, 0.044, 36]} />
+              <meshStandardMaterial color="#202227" roughness={0.44} metalness={0.22} />
+            </mesh>
+            <mesh position={[0, 0.021, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.068, 0.0038, 10, 36]} />
+              <meshStandardMaterial color="#383b42" roughness={0.32} metalness={0.45} />
+            </mesh>
+          </group>
           <mesh position={[START_BTN_POS[0], PLINTH_TOP_Y + 0.004, START_BTN_POS[2] + 0.12]} rotation={[-Math.PI / 2, 0, 0]}>
             <planeGeometry args={[0.17, 0.055]} />
             <meshStandardMaterial map={assets.startLegend} transparent depthWrite={false} />
@@ -531,6 +629,18 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
               <RoundedBox args={[0.116, 0.07, 0.19]} radius={0.012} smoothness={4} position={[0, -0.042, 0.03]} castShadow>
                 <meshStandardMaterial color="#101113" roughness={0.42} metalness={0.1} />
               </RoundedBox>
+              {/* Four gold rear cartridge terminal pins */}
+              {[
+                [-0.028, -0.025],
+                [0.028, -0.025],
+                [-0.028, -0.055],
+                [0.028, -0.055],
+              ].map(([px, py], i) => (
+                <mesh key={i} position={[px, py, -0.072]} rotation={[Math.PI / 2, 0, 0]}>
+                  <cylinderGeometry args={[0.0045, 0.0045, 0.03, 10]} />
+                  <meshStandardMaterial color="#d4af37" metalness={0.95} roughness={0.22} />
+                </mesh>
+              ))}
             </group>
 
             {/* Signature AT-VM95C sky-blue conical stylus housing + tip at exact kinematic coordinate */}
@@ -542,10 +652,19 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
               <RoundedBox args={[0.088, 0.03, 0.06]} radius={0.01} smoothness={4} position={[0, 0.031, 0.026]} rotation={[0.5, 0, 0]}>
                 <meshStandardMaterial color="#3aa0f5" roughness={0.28} />
               </RoundedBox>
+              {/* White center alignment mark on stylus front */}
+              <mesh position={[0, 0.034, 0.055]} rotation={[0.5, 0, 0]}>
+                <boxGeometry args={[0.012, 0.018, 0.004]} />
+                <meshStandardMaterial color="#f5f7fa" roughness={0.38} />
+              </mesh>
               {/* Tiny metallic cantilever & diamond tip landing right at y = 0 (VINYL_TOP_Y) */}
               <mesh position={[0, 0.012, 0.012]} rotation={[1.05, 0, 0]}>
                 <cylinderGeometry args={[0.0042, 0.0032, 0.05, 10]} />
                 <meshStandardMaterial color="#e5e8ee" metalness={0.95} roughness={0.15} />
+              </mesh>
+              <mesh position={[0, 0.003, 0.002]} rotation={[Math.PI, 0, 0]}>
+                <coneGeometry args={[0.0032, 0.011, 6]} />
+                <meshStandardMaterial color="#e8eef7" metalness={0.9} roughness={0.1} />
               </mesh>
             </group>
           </group>
@@ -595,6 +714,29 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
                   color="#ffffff"
                   transparent
                   opacity={0.16}
+                  roughness={0.05}
+                  clearcoat={1.0}
+                  depthWrite={false}
+                />
+              </mesh>
+              {/* Front and rear acrylic lid walls (complete 5-sided dust cover for 360° orbit) */}
+              <mesh position={[0, -0.24, PLINTH_DEPTH - 0.015]}>
+                <boxGeometry args={[PLINTH_WIDTH - 0.02, 0.56, 0.03]} />
+                <meshPhysicalMaterial
+                  color="#ffffff"
+                  transparent
+                  opacity={0.14}
+                  roughness={0.05}
+                  clearcoat={1.0}
+                  depthWrite={false}
+                />
+              </mesh>
+              <mesh position={[0, -0.24, 0.03]}>
+                <boxGeometry args={[PLINTH_WIDTH - 0.02, 0.56, 0.03]} />
+                <meshPhysicalMaterial
+                  color="#ffffff"
+                  transparent
+                  opacity={0.14}
                   roughness={0.05}
                   clearcoat={1.0}
                   depthWrite={false}

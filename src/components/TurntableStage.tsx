@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import type { RigState, SceneConfig, TimelineConfig, TrackResult, VinylConfig } from '../types';
 import { computeRigState, PLATTER_POS, VINYL_TOP_Y } from '../lib/timeline';
 import type { LiveDeck } from '../lib/liveDeck';
+import { CameraOrbit } from '../lib/cameraOrbit';
 import type { RoomTheme } from '../lib/roomTheme';
 import { CAPTION_H, CAPTION_W, drawCaption, loadCaptionFonts } from '../lib/caption';
 import type { StageCaptureController } from '../lib/exporterClient';
@@ -33,6 +34,9 @@ interface TurntableStageProps {
   onTimeTick: (t: number) => void;
   /** Follows real playback instead of the video timeline */
   liveDeck?: LiveDeck | null;
+  interactive?: boolean;
+  onOrbitChange?: (active: boolean) => void;
+  onStageTap?: (clientX: number, clientY: number) => void;
 }
 
 interface InnerSceneHandle {
@@ -40,6 +44,7 @@ interface InnerSceneHandle {
   renderFrameToCanvas: (timeSec: number) => HTMLCanvasElement;
   renderFrameToJpeg: (timeSec: number) => Promise<Blob>;
   endExport: () => void;
+  resetOrbit: () => void;
 }
 
 const CAPTION_DISTANCE = 1;
@@ -94,7 +99,21 @@ function createScrimGeometry(): THREE.BufferGeometry {
 
 const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
   (
-    { sceneConfig, timelineConfig, vinylConfig, theme, track, timeRef, frameRef, isPlaying, onTimeTick, liveDeck },
+    {
+      sceneConfig,
+      timelineConfig,
+      vinylConfig,
+      theme,
+      track,
+      timeRef,
+      frameRef,
+      isPlaying,
+      onTimeTick,
+      liveDeck,
+      interactive = true,
+      onOrbitChange,
+      onStageTap,
+    },
     ref,
   ) => {
     const turntableRef = useRef<TurntableRigHandle>(null);
@@ -108,9 +127,152 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
     const composeCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const liveFrameRef = useRef<FrameRect | null>(null);
     const lastReportedRef = useRef(0);
+    const orbitRef = useRef<CameraOrbit | null>(null);
+    if (!orbitRef.current) orbitRef.current = new CameraOrbit();
+    const onStageTapRef = useRef(onStageTap);
+    onStageTapRef.current = onStageTap;
+    const envRef = useRef(sceneConfig.environment);
+    envRef.current = sceneConfig.environment;
 
     const { gl, scene, setSize, setDpr } = useThree();
     const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
+
+    useEffect(() => {
+      const orbit = orbitRef.current!;
+      orbit.onActiveChange = onOrbitChange;
+      return () => {
+        orbit.onActiveChange = undefined;
+      };
+    }, [onOrbitChange]);
+
+    useEffect(() => {
+      if (!interactive) orbitRef.current?.reset();
+    }, [interactive]);
+
+    // Interactive orbit / zoom / pan gestures (1-finger orbit, 2-finger pinch+pan, right/Shift drag pan, wheel zoom)
+    useEffect(() => {
+      const el = gl.domElement;
+      el.style.touchAction = interactive ? 'none' : 'manipulation';
+      if (!interactive) return;
+
+      const host = el.closest('.canvas-host');
+      const pointers = new Map<number, { x: number; y: number }>();
+      let downAt = 0;
+      let downPos = { x: 0, y: 0 };
+      let maxTravel = 0;
+      let suppressContextMenu = false;
+      let isRightDrag = false;
+      let lastTapAt = 0;
+
+      const getTwoPoints = () => {
+        const vals = Array.from(pointers.values());
+        return vals.length >= 2 ? [vals[0], vals[1]] : null;
+      };
+
+      const onPointerDown = (e: PointerEvent) => {
+        if (exportSizeRef.current) return;
+        if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+        el.setPointerCapture?.(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 1) {
+          downAt = performance.now();
+          downPos = { x: e.clientX, y: e.clientY };
+          maxTravel = 0;
+          isRightDrag = e.pointerType === 'mouse' && e.button === 2;
+        } else {
+          maxTravel = 999; // multi-touch is never a tap
+        }
+        host?.setAttribute('data-dragging', 'true');
+      };
+
+      const onPointerMove = (e: PointerEvent) => {
+        if (exportSizeRef.current) return;
+        const prev = pointers.get(e.pointerId);
+        if (!prev) return;
+        const curr = { x: e.clientX, y: e.clientY };
+        const orbit = orbitRef.current!;
+
+        if (pointers.size === 1) {
+          const dx = curr.x - prev.x;
+          const dy = curr.y - prev.y;
+          maxTravel = Math.max(maxTravel, Math.hypot(curr.x - downPos.x, curr.y - downPos.y));
+          if (isRightDrag || e.shiftKey) {
+            if (isRightDrag && maxTravel > 4) suppressContextMenu = true;
+            orbit.panBy(dx, dy, el.clientHeight || 1, camera.fov || 28, envRef.current);
+          } else {
+            orbit.orbitBy(-dx * 0.0068, dy * 0.006, envRef.current);
+          }
+          pointers.set(e.pointerId, curr);
+        } else if (pointers.size >= 2) {
+          const pairBefore = getTwoPoints();
+          pointers.set(e.pointerId, curr);
+          const pairAfter = getTwoPoints();
+          if (pairBefore && pairAfter) {
+            const [a0, b0] = pairBefore;
+            const [a1, b1] = pairAfter;
+            const d0 = Math.max(12, Math.hypot(b0.x - a0.x, b0.y - a0.y));
+            const d1 = Math.max(12, Math.hypot(b1.x - a1.x, b1.y - a1.y));
+            orbit.zoomBy(Math.log(d0 / d1), envRef.current);
+            const mx0 = (a0.x + b0.x) * 0.5;
+            const my0 = (a0.y + b0.y) * 0.5;
+            const mx1 = (a1.x + b1.x) * 0.5;
+            const my1 = (a1.y + b1.y) * 0.5;
+            orbit.panBy(mx1 - mx0, my1 - my0, el.clientHeight || 1, camera.fov || 28, envRef.current);
+          }
+        }
+      };
+
+      const onPointerUp = (e: PointerEvent) => {
+        const had = pointers.delete(e.pointerId);
+        if (el.hasPointerCapture?.(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+        if (pointers.size === 0) {
+          host?.removeAttribute('data-dragging');
+          const elapsed = performance.now() - downAt;
+          if (had && !isRightDrag && maxTravel < 6 && elapsed < 320 && !exportSizeRef.current) {
+            const now = performance.now();
+            if (now - lastTapAt < 300 && orbitRef.current?.isActive()) {
+              orbitRef.current.reset();
+              lastTapAt = 0;
+            } else {
+              lastTapAt = now;
+              onStageTapRef.current?.(e.clientX, e.clientY);
+            }
+          }
+          isRightDrag = false;
+        }
+      };
+
+      const onWheel = (e: WheelEvent) => {
+        if (exportSizeRef.current) return;
+        e.preventDefault();
+        orbitRef.current?.zoomBy(e.deltaY * (e.ctrlKey ? 0.008 : 0.0014), envRef.current);
+      };
+
+      const onContextMenu = (e: MouseEvent) => {
+        if (suppressContextMenu) {
+          e.preventDefault();
+          suppressContextMenu = false;
+        }
+      };
+
+      el.addEventListener('pointerdown', onPointerDown);
+      el.addEventListener('pointermove', onPointerMove);
+      el.addEventListener('pointerup', onPointerUp);
+      el.addEventListener('pointercancel', onPointerUp);
+      el.addEventListener('wheel', onWheel, { passive: false });
+      el.addEventListener('contextmenu', onContextMenu);
+      return () => {
+        host?.removeAttribute('data-dragging');
+        el.removeEventListener('pointerdown', onPointerDown);
+        el.removeEventListener('pointermove', onPointerMove);
+        el.removeEventListener('pointerup', onPointerUp);
+        el.removeEventListener('pointercancel', onPointerUp);
+        el.removeEventListener('wheel', onWheel);
+        el.removeEventListener('contextmenu', onContextMenu);
+      };
+    }, [camera, gl, interactive]);
 
     // The projection is driven by the export frame, not by the size of the canvas
     useEffect(() => {
@@ -192,7 +354,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       mesh.scale.set(frameW, h, 1);
     };
 
-    const applyRig = (rig: RigState) => {
+    const applyRig = (rig: RigState, dt = 0) => {
       turntableRef.current?.setPlatterAngle(rig.platterSpinAngle);
       turntableRef.current?.setArmPose(rig.armYaw, rig.armLift);
       turntableRef.current?.setStartPress(rig.startButtonPress);
@@ -200,9 +362,14 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       vinylRef.current?.setPose(rig.vinylPos, rig.vinylTilt, rig.vinylSpinAngle);
       handsRef.current?.setPoses(rig.leftHand, rig.rightHand);
 
-      camera.position.set(...rig.cameraPos);
-      scratch.target.set(...rig.cameraTarget);
-      if (sceneConfig.dustCoverOpen && sceneConfig.showSleeve) {
+      const exporting = exportSizeRef.current;
+      const cam = exporting
+        ? { position: rig.cameraPos, target: rig.cameraTarget, fov: rig.cameraFov }
+        : orbitRef.current!.resolve(rig.cameraPos, rig.cameraTarget, rig.cameraFov, dt, environment);
+
+      camera.position.set(...cam.position);
+      scratch.target.set(...cam.target);
+      if (sceneConfig.dustCoverOpen && sceneConfig.showSleeve && (exporting || !orbitRef.current!.isEngaged())) {
         // The open lid pushes the sleeve back: wide shots step back and up to keep it whole
         const wide = THREE.MathUtils.smoothstep(camera.position.distanceTo(scratch.target), 6, 12);
         camera.position.lerp(scratch.target, -0.1 * wide);
@@ -210,12 +377,11 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         scratch.target.y += 0.34 * wide;
       }
       camera.lookAt(scratch.target);
-      camera.fov = rig.cameraFov;
+      camera.fov = cam.fov;
 
       // Frame -> canvas window. The page shows more room around the exact crop that gets exported.
       const canvasW = gl.domElement.clientWidth || 1;
       const canvasH = gl.domElement.clientHeight || 1;
-      const exporting = exportSizeRef.current;
       let aspect: number;
       let viewAspect: number;
       if (exporting) {
@@ -230,7 +396,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         camera.setViewOffset(f.width, f.height, -f.x, -f.y, canvasW, canvasH);
         // The live shots are framed for a TV: on narrower screens open the lens until the deck fits
         if (liveDeck && aspect < 1.35) {
-          const half = Math.tan(THREE.MathUtils.degToRad(rig.cameraFov / 2)) * (1.35 / aspect);
+          const half = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * (1.35 / aspect);
           camera.fov = THREE.MathUtils.radToDeg(Math.atan(half)) * 2;
         }
       }
@@ -331,6 +497,9 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         setSize(w, h, false);
         prevRef.current = null;
       },
+      resetOrbit: () => {
+        orbitRef.current?.reset();
+      },
     }));
 
     useFrame((state, delta) => {
@@ -352,7 +521,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       }
 
       if (liveDeck) {
-        applyRig(liveDeck.update(delta));
+        applyRig(liveDeck.update(delta), delta);
         return;
       }
 
@@ -364,7 +533,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
           onTimeTick(timeRef.current);
         }
       }
-      applyRig(computeRigState(timeRef.current, timelineConfig, sceneConfig.cameraMode));
+      applyRig(computeRigState(timeRef.current, timelineConfig, sceneConfig.cameraMode), delta);
     });
 
     return (
@@ -524,6 +693,7 @@ export const TurntableStage = forwardRef<StageCaptureController, TurntableStageP
     renderFrameToCanvas: (t) => innerRef.current!.renderFrameToCanvas(t),
     renderFrameToJpeg: (t) => innerRef.current!.renderFrameToJpeg(t),
     endExport: () => innerRef.current!.endExport(),
+    resetOrbit: () => innerRef.current!.resetOrbit(),
   }));
 
   return (

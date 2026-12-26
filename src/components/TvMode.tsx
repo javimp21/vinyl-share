@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Disc3, Loader2, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, Type, X } from 'lucide-react';
+import { Compass, Disc3, Loader2, Maximize, Minimize, Pause, Play, SkipBack, SkipForward, Type, X } from 'lucide-react';
 import type { TvSession } from '../lib/useTvSession';
 import type { SpeakerProblem } from '../lib/spotify';
 import { cleanTitle } from '../lib/caption';
@@ -19,12 +19,23 @@ interface TvModeProps {
   session: TvSession;
   showSleeve: boolean;
   onToggleSleeve: () => void;
+  orbitActive?: boolean;
+  onResetOrbit?: () => void;
   onLogin: () => void;
   onRetry: () => void;
   onExit: () => void;
 }
 
-export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSleeve, onLogin, onRetry, onExit }) => {
+export const TvMode: React.FC<TvModeProps> = ({
+  session,
+  showSleeve,
+  onToggleSleeve,
+  orbitActive = false,
+  onResetOrbit,
+  onLogin,
+  onRetry,
+  onExit,
+}) => {
   const { song, playing, ready, needsTap, problem, speaker, start } = session;
   const { awake, wake } = useAwake();
   useScreenOn();
@@ -57,6 +68,14 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
     else enterFullscreen();
   };
 
+  const awaitingStartTap = needsTap && !problem;
+  useEffect(() => {
+    session.deck.focusStart = awaitingStartTap;
+    return () => {
+      session.deck.focusStart = false;
+    };
+  }, [session.deck, awaitingStartTap]);
+
   let text = '';
   let action: { label: string; run: () => void } | null = null;
   if (problem) {
@@ -67,6 +86,7 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
     action = {
       label: 'Empezar',
       run: () => {
+        session.deck.pressStart();
         start();
         enterFullscreen();
       },
@@ -77,7 +97,7 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
     text = 'Pon una canción en Spotify y tráela aquí, o elige «Vinyl Share» en su lista de dispositivos.';
     action = { label: 'Traer la música', run: () => speaker.current?.bringMusic() };
   }
-  const hasMessage = Boolean(text || action);
+  const hasMessage = Boolean(text || (action && !awaitingStartTap));
 
   const title = song ? cleanTitle(song.title) : '';
   const artist = song?.artist ?? '';
@@ -103,12 +123,28 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
   });
 
   return (
-    <div className="tv" data-awake={awake || hasMessage || undefined}>
-      {song && !hasMessage && (
+    <div className="tv" data-awake={awake || hasMessage || awaitingStartTap || undefined}>
+      {song && !hasMessage && !awaitingStartTap && (
         <div className="tv-song" key={song.uri} data-keep={keepTitle || undefined}>
           <h1>{title}</h1>
           <p>{artist}</p>
           <small>Suena en Spotify</small>
+        </div>
+      )}
+      {awaitingStartTap && action && (
+        <div className="start-target">
+          <span className="start-ring" aria-hidden="true" />
+          <div className="start-hint">
+            <Play size={16} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+            <span>Toca para que suene</span>
+          </div>
+          <button
+            type="button"
+            className="start-hit"
+            aria-label="Toca para que suene"
+            autoFocus
+            onClick={action.run}
+          />
         </div>
       )}
       {hasMessage && (
@@ -119,7 +155,7 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
             </p>
           )}
           {action && (
-            <button type="button" className={needsTap && !problem ? 'btn btn-solid btn-big' : 'btn btn-solid'} autoFocus={needsTap} onClick={action.run}>
+            <button type="button" className="btn btn-solid" onClick={action.run}>
               {action.label}
             </button>
           )}
@@ -154,6 +190,11 @@ export const TvMode: React.FC<TvModeProps> = ({ session, showSleeve, onToggleSle
         <button type="button" className="btn" aria-pressed={showSleeve} onClick={onToggleSleeve}>
           <Disc3 size={18} aria-hidden="true" /> Funda
         </button>
+        {orbitActive && onResetOrbit && (
+          <button type="button" className="btn" onClick={onResetOrbit}>
+            <Compass size={18} aria-hidden="true" /> Centrar
+          </button>
+        )}
         <button type="button" className="btn" aria-pressed={keepTitle} onClick={() => setKeepTitle((k) => !k)}>
           <Type size={18} aria-hidden="true" /> Título
         </button>

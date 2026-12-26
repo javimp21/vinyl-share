@@ -5,8 +5,10 @@ import {
   ARM_YAW_REST,
   OMEGA_VISUAL,
   PLATTER_POS,
+  PLINTH_TOP_Y,
   sampleCamera,
   solveArmYawForGrooveRadius,
+  START_BTN_POS,
   VINYL_RADIUS,
   VINYL_REST_Y,
   type Shot,
@@ -35,6 +37,13 @@ const HIDDEN_HAND: HandPoseState = {
 
 const FRONT: Omit<Shot, 't'> = { target: [-0.02, 0.42, 0.06], distance: 8.7, elevation: 36, azimuth: 0, fov: 28 };
 const FRONT_WITH_SLEEVE: Omit<Shot, 't'> = { ...FRONT, target: [-0.02, 1.2, -0.2], distance: 12.6, elevation: 31 };
+const START_SHOT: Omit<Shot, 't'> = {
+  target: [START_BTN_POS[0], PLINTH_TOP_Y + 0.022, START_BTN_POS[2]],
+  distance: 1.35,
+  elevation: 42,
+  azimuth: 12,
+  fov: 28,
+};
 
 // One slow lap around the deck. It ends where it starts, so it can repeat all night.
 const LAP_SECONDS = 150;
@@ -66,6 +75,8 @@ const ease = (x: number) => x * x * (3 - 2 * x);
 export class LiveDeck {
   movingCamera = true;
   withSleeve = false;
+  /** Zooms straight onto the physical START button while waiting for the first tap */
+  focusStart = false;
   /** Fires when the flood of light is about to reach, or has just left, the corners of the screen */
   onLights?: (on: boolean) => void;
 
@@ -80,11 +91,22 @@ export class LiveDeck {
   private lap = 0;
   private lapSpeed = 0;
   private sleeveMix = 0;
+  private startZoom = 0;
+  private pressTimer = -1;
+  private holdStartCam = 0;
   private disc: DiscState = 'on';
   /** 0 = on the platter, 1 = out of the picture */
   private discOut = 0;
   private nextDisc: (() => Promise<void>) | null = null;
   private time = 0;
+
+  /** Depresses the physical START button and holds the zoom long enough to read it */
+  pressStart(): void {
+    this.pressTimer = 0;
+    if (this.focusStart || this.startZoom > 0.2) {
+      this.holdStartCam = 0.44;
+    }
+  }
 
   setPlayback(playback: DeckPlayback | null): void {
     this.playback = playback;
@@ -172,6 +194,29 @@ export class LiveDeck {
     this.lit = approach(this.lit, this.lights ? 1 : 0, dt / (this.lights ? FLOOD_SECONDS : DIM_SECONDS));
     if (this.lit > CORNERS_LIT !== wasLit) this.onLights?.(!wasLit);
 
+    let startButtonPress = 0;
+    if (this.pressTimer >= 0) {
+      this.pressTimer += dt;
+      if (this.pressTimer < 0.11) {
+        startButtonPress = ease(this.pressTimer / 0.11);
+      } else if (this.pressTimer < 0.16) {
+        startButtonPress = 1;
+      } else if (this.pressTimer < 0.38) {
+        startButtonPress = 1 - ease((this.pressTimer - 0.16) / 0.22);
+      } else {
+        this.pressTimer = -1;
+        startButtonPress = 0;
+      }
+    }
+
+    this.holdStartCam = Math.max(0, this.holdStartCam - dt);
+    const wantStartZoom = this.focusStart || this.holdStartCam > 0;
+    this.startZoom = approach(
+      this.startZoom,
+      wantStartZoom ? 1 : 0,
+      dt / (wantStartZoom ? 0.72 : 1.05),
+    );
+
     this.lapSpeed += ((playing && this.movingCamera ? 1 : 0) - this.lapSpeed) * (1 - Math.exp(-dt / 1.6));
     this.lap = (this.lap + this.lapSpeed * dt) % LAP_SECONDS;
     this.sleeveMix = approach(this.sleeveMix, this.withSleeve ? 1 : 0, dt / 1.2);
@@ -179,8 +224,14 @@ export class LiveDeck {
     const near = sampleCamera(LAP, lap);
     const far = sampleCamera(LAP_WITH_SLEEVE, lap);
     const mix = ease(this.sleeveMix);
-    const blend = (a: [number, number, number], b: [number, number, number]) =>
-      a.map((v, i) => v + (b[i] - v) * mix) as [number, number, number];
+    const blend = (a: [number, number, number], b: [number, number, number], k: number) =>
+      a.map((v, i) => v + (b[i] - v) * k) as [number, number, number];
+
+    const deckPos = blend(near.position, far.position, mix);
+    const deckTarget = blend(near.target, far.target, mix);
+    const startShot = sampleCamera([{ t: 0, ...START_SHOT }], 0);
+    const zoomMix = ease(this.startZoom);
+    const pressing = this.pressTimer >= 0;
 
     const out = this.discOut * this.discOut;
     return {
@@ -193,15 +244,15 @@ export class LiveDeck {
       platterRpm: (this.spinSpeed / OMEGA_VISUAL) * 33.333,
       armYaw: this.armYaw,
       armLift: this.armLift,
-      startButtonPress: 0,
-      btLedColor: playing ? 'blue' : 'red',
-      btLedIntensity: playing ? 2.4 + Math.sin(this.time * 2.5) * 0.25 : 1.5 + Math.sin(this.time * 3) * 0.35,
+      startButtonPress,
+      btLedColor: playing || pressing ? 'blue' : 'red',
+      btLedIntensity: playing || pressing ? 2.4 + Math.sin(this.time * 2.5) * 0.25 : 1.5 + Math.sin(this.time * 3) * 0.35,
       leftHand: HIDDEN_HAND,
       rightHand: HIDDEN_HAND,
       lit: this.lit,
-      cameraPos: blend(near.position, far.position),
-      cameraTarget: blend(near.target, far.target),
-      cameraFov: near.fov,
+      cameraPos: blend(deckPos, startShot.position, zoomMix),
+      cameraTarget: blend(deckTarget, startShot.target, zoomMix),
+      cameraFov: near.fov + (startShot.fov - near.fov) * zoomMix,
     };
   }
 }

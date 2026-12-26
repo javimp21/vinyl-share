@@ -119,11 +119,24 @@ a {
   touch-action: manipulation;
 }
 
+.canvas-host[data-interactive] canvas {
+  cursor: grab;
+}
+
+.canvas-host[data-dragging] canvas {
+  cursor: grabbing;
+}
+
 .stage {
   position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   padding: max(10px, env(safe-area-inset-top)) 12px 0;
+  pointer-events: none;
+}
+
+.stage > :is(.brand, .transport, .tv-error) {
+  pointer-events: auto;
 }
 
 .brand {
@@ -155,9 +168,23 @@ a {
 }
 
 .frame-area {
+  position: relative;
   display: grid;
   place-items: center;
   container-type: size;
+  pointer-events: none;
+}
+
+.orbit-reset {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  min-height: 36px;
+  padding-inline: 14px;
+  font-size: 14px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+  pointer-events: auto;
 }
 
 /* Crop marks: exactly what ends up in the video */
@@ -165,7 +192,7 @@ a {
   position: relative;
   aspect-ratio: 1;
   width: min(100cqw, 100cqh);
-  cursor: pointer;
+  pointer-events: none;
 }
 
 .frame.portrait {
@@ -952,6 +979,23 @@ input::placeholder {
   display: none;
 }
 
+.search-clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-right: -8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--room) 18%, transparent);
+  color: var(--room);
+  transition: background 0.15s;
+}
+
+.search-clear:hover {
+  background: color-mix(in srgb, var(--room) 30%, transparent);
+}
+
 .search-body {
   display: flex;
   flex-direction: column;
@@ -1247,6 +1291,11 @@ input::placeholder {
   z-index: 3;
   padding: max(3.5vmin, 20px);
   cursor: none;
+  pointer-events: none;
+}
+
+.tv > :is(.tv-controls, .tv-message) {
+  pointer-events: auto;
 }
 
 .tv[data-awake] {
@@ -1290,7 +1339,7 @@ input::placeholder {
 }
 
 /* On the TV nobody can touch the page: the iPhone app has the buttons */
-[data-screen='tv'] :is(.tv-controls, .tv-message .btn, .tv-hint) {
+[data-screen='tv'] :is(.tv-controls, .tv-message .btn, .tv-hint, .start-target) {
   display: none;
 }
 
@@ -1428,10 +1477,10 @@ input::placeholder {
   border: 0;
 }
 
-/* The tap on our play button goes through to the middle of the player, away from its links.
+/* The tap on the physical START button goes through to the middle of the player, away from its links.
    Only a rectangle: Chromium loses the taps on a transparent iframe with a round clip */
 .full-player[data-state='tap'] {
-  clip-path: inset(64px 48px);
+  clip-path: inset(56px 88px);
   pointer-events: auto;
 }
 
@@ -1457,6 +1506,83 @@ input::placeholder {
 
 .full-replay {
   cursor: pointer;
+}
+
+.start-target {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.start-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: clamp(82px, 21vmin, 212px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--ink) 75%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--ink) 12%, transparent);
+  animation: start-pulse 2s ease-in-out infinite;
+  transition:
+    transform 0.14s ease-out,
+    opacity 0.24s ease-out;
+}
+
+.start-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(50% + clamp(58px, 14vmin, 134px));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--room);
+  font-size: 16px;
+  font-weight: 650;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.2s ease-out;
+}
+
+.start-target[data-pressed] .start-ring {
+  transform: translate(-50%, -50%) scale(0.84);
+  opacity: 0;
+}
+
+.start-target[data-pressed] .start-hint {
+  opacity: 0;
+  transform: translate(-50%, 6px);
+}
+
+.start-hit {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: clamp(110px, 26vmin, 230px);
+  height: clamp(110px, 26vmin, 230px);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+@keyframes start-pulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.07);
+    opacity: 0.55;
+  }
 }
 
 /* As big as the part of the player that takes the tap */
@@ -1529,6 +1655,11 @@ input::placeholder {
 .full[data-clean] {
   display: block;
   cursor: none;
+  pointer-events: none;
+}
+
+.full[data-clean] > :is(.tv-controls, .full-replay, .orbit-reset) {
+  pointer-events: auto;
 }
 
 .full[data-clean][data-awake] {

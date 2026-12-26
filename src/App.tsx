@@ -1,5 +1,5 @@
 import React, { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ListMusic, Search, Tv } from 'lucide-react';
+import { Compass, ListMusic, Search, Tv } from 'lucide-react';
 import { TurntableStage, type FrameRect } from './components/TurntableStage';
 import { Transport } from './components/Transport';
 import { FullSong } from './components/FullSong';
@@ -174,6 +174,8 @@ export default function App() {
   const [fullOpen, setFullOpen] = useState(false);
   const [fullSleeve, setFullSleeve] = useState(false);
   const [fullLights, setFullLights] = useState(false);
+  const [fullAwaitingStart, setFullAwaitingStart] = useState(false);
+  const [orbitActive, setOrbitActive] = useState(false);
   const [fullDeck, setFullDeck] = useState(() => new LiveDeck());
   const [queue, setQueue] = useState<TrackResult[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
@@ -1132,6 +1134,22 @@ export default function App() {
   );
   const title = selectedTrack ? cleanTitle(selectedTrack.title) : (localAudio?.name ?? '');
 
+  const tvAwaitingStart = tvOpen && tv.needsTap && !tv.problem;
+  const stageInteractive =
+    !isExporting && !fullAwaitingStart && !tvAwaitingStart && !(showSearch && searchExpanded);
+
+  const handleStageTap = useCallback(
+    (clientX: number, clientY: number) => {
+      if (live || isExporting) return;
+      const r = frameElRef.current?.getBoundingClientRect();
+      if (!r) return;
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        handleTogglePlay();
+      }
+    },
+    [handleTogglePlay, isExporting, live],
+  );
+
   return (
     <div
       className="app"
@@ -1141,7 +1159,7 @@ export default function App() {
       data-expanded={searchExpanded || undefined}
       data-tv={live || undefined}
     >
-      <div className="canvas-host">
+      <div className="canvas-host" data-interactive={stageInteractive || undefined}>
         <Stage
           ref={stageRef}
           sceneConfig={live ? liveScene : sceneConfig}
@@ -1154,6 +1172,9 @@ export default function App() {
           isPlaying={isPlaying}
           onTimeTick={handleTimeTick}
           liveDeck={tvOpen ? tv.deck : fullOpen ? fullDeck : null}
+          interactive={stageInteractive}
+          onOrbitChange={setOrbitActive}
+          onStageTap={handleStageTap}
         />
       </div>
 
@@ -1163,6 +1184,8 @@ export default function App() {
             session={tv}
             showSleeve={tvSleeve}
             onToggleSleeve={() => setTvSleeve((s) => !s)}
+            orbitActive={orbitActive}
+            onResetOrbit={() => stageRef.current?.resetOrbit()}
             onLogin={() => void beginLogin()}
             onRetry={retryTv}
             onExit={closeTv}
@@ -1186,6 +1209,9 @@ export default function App() {
             setSearchOpen(true);
           }}
           onCopyLink={copyShareLink}
+          orbitActive={orbitActive}
+          onResetOrbit={() => stageRef.current?.resetOrbit()}
+          onAwaitingStartChange={setFullAwaitingStart}
           deck={fullDeck}
           deckAreaRef={deckAreaRef}
           onExit={closeFull}
@@ -1226,6 +1252,15 @@ export default function App() {
           </p>
         )}
         <div className="frame-area">
+          {orbitActive && !live && !isExporting && (
+            <button
+              type="button"
+              className="btn orbit-reset"
+              onClick={() => stageRef.current?.resetOrbit()}
+            >
+              <Compass size={16} aria-hidden="true" /> Centrar
+            </button>
+          )}
           <div
             ref={frameElRef}
             className={`frame ${sceneConfig.aspect}`}
@@ -1233,7 +1268,6 @@ export default function App() {
             tabIndex={0}
             aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
             aria-disabled={isExporting}
-            onClick={handleTogglePlay}
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleTogglePlay();
             }}

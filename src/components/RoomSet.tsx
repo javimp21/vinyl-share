@@ -170,10 +170,53 @@ function createGrilleTexture(): THREE.CanvasTexture {
 
 const SLEEVE = 3.12;
 
+function createSleeveBackTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#e7e3da';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 88421;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  ctx.fillStyle = 'rgba(110,102,88,0.06)';
+  for (let i = 0; i < 900; i++) {
+    ctx.fillRect(rand() * size, rand() * size, 2, 2);
+  }
+
+  // Subtle circular record impression on the matte cardboard back
+  ctx.strokeStyle = 'rgba(120,112,98,0.14)';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size * 0.43, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Small barcode patch bottom-right
+  const bx = size - 62;
+  const by = size - 44;
+  ctx.fillStyle = '#f8f6f2';
+  ctx.fillRect(bx, by, 44, 28);
+  ctx.fillStyle = '#1b1b1e';
+  for (let x = 4; x < 40; x += 3) {
+    const w = rand() > 0.55 ? 2 : 1;
+    ctx.fillRect(bx + x, by + 4, w, 18);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 /** The album jacket on a "now playing" ledge behind the turntable. */
 const Sleeve: React.FC<{ coverUrl?: string; z: number }> = ({ coverUrl, z }) => {
   const matRef = useRef<THREE.MeshPhysicalMaterial>(null);
-  const { canvas, texture } = useMemo(() => {
+  const { canvas, texture, backTexture } = useMemo(() => {
     const c = document.createElement('canvas');
     c.width = 1024;
     c.height = 1024;
@@ -181,10 +224,16 @@ const Sleeve: React.FC<{ coverUrl?: string; z: number }> = ({ coverUrl, z }) => 
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = 8;
-    return { canvas: c, texture: t };
+    return { canvas: c, texture: t, backTexture: createSleeveBackTexture() };
   }, []);
 
-  useEffect(() => () => texture.dispose(), [texture]);
+  useEffect(
+    () => () => {
+      texture.dispose();
+      backTexture.dispose();
+    },
+    [backTexture, texture],
+  );
 
   useEffect(() => {
     let alive = true;
@@ -235,6 +284,10 @@ const Sleeve: React.FC<{ coverUrl?: string; z: number }> = ({ coverUrl, z }) => 
             clearcoatRoughness={0.35}
             envMapIntensity={0.55}
           />
+        </mesh>
+        <mesh position={[0, SLEEVE / 2, -0.0235]} rotation={[0, Math.PI, 0]} receiveShadow>
+          <planeGeometry args={[SLEEVE, SLEEVE]} />
+          <meshStandardMaterial map={backTexture} roughness={0.86} />
         </mesh>
       </group>
     </group>

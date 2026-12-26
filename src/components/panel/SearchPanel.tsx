@@ -227,7 +227,13 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
           onSubmit();
         }}
       >
-        <label className="search-field">
+        <div
+          className="search-field"
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            inputRef.current?.focus();
+          }}
+        >
           {searching ? <Spinner size={20} /> : <Search size={20} aria-hidden="true" />}
           <input
             ref={inputRef}
@@ -243,7 +249,21 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
               onQueryChange(e.target.value);
             }}
           />
-        </label>
+          {query.length > 0 && (
+            <button
+              type="button"
+              className="search-clear"
+              aria-label="Borrar búsqueda"
+              onClick={() => {
+                setFilter('all');
+                onQueryChange('');
+                inputRef.current?.focus();
+              }}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          )}
+        </div>
         {onClose && (
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Cerrar el buscador">
             <X size={20} />

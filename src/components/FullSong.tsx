@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Compass,
   Disc3,
   Film,
   Link2,
@@ -12,6 +13,7 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  X,
   Youtube,
 } from 'lucide-react';
 import type { LiveDeck } from '../lib/liveDeck';
@@ -53,6 +55,9 @@ interface FullSongProps {
   onNextTrack?: () => void;
   onChangeTrack: () => void;
   onCopyLink: () => Promise<boolean>;
+  orbitActive?: boolean;
+  onResetOrbit?: () => void;
+  onAwaitingStartChange?: (awaiting: boolean) => void;
   deck: LiveDeck;
   /** The part of the screen left for the turntable */
   deckAreaRef: React.Ref<HTMLDivElement>;
@@ -73,6 +78,9 @@ export const FullSong: React.FC<FullSongProps> = ({
   onNextTrack,
   onChangeTrack,
   onCopyLink,
+  orbitActive = false,
+  onResetOrbit,
+  onAwaitingStartChange,
   deck,
   deckAreaRef,
   onExit,
@@ -90,9 +98,12 @@ export const FullSong: React.FC<FullSongProps> = ({
   const [playback, setPlayback] = useState<Playback | null>(null);
   /** The browser wants a tap before it lets the song sound */
   const [needsTap, setNeedsTap] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const pressedTimerRef = useRef(0);
   const [showVideo, setShowVideo] = useState(false);
   const [copied, setCopied] = useState(false);
   const player = useRef<YoutubePlayer | null>(null);
+  const ytSearchInputRef = useRef<HTMLInputElement>(null);
   const seekLockUntilRef = useRef(0);
   const advancedRef = useRef(false);
   const { awake, wake } = useAwake();
@@ -102,11 +113,47 @@ export const FullSong: React.FC<FullSongProps> = ({
   const hasPrev = hasAlbum && trackIndex > 0 && Boolean(onPrevTrack);
   const clean = !asking && !showVideo;
   const showingVideo = showVideo && !asking;
+  const awaitingStartTap = clean && needsTap && !playback;
+
+  useEffect(() => {
+    deck.focusStart = awaitingStartTap;
+    onAwaitingStartChange?.(awaitingStartTap);
+    return () => {
+      deck.focusStart = false;
+      onAwaitingStartChange?.(false);
+    };
+  }, [deck, awaitingStartTap, onAwaitingStartChange]);
+
+  useEffect(() => () => window.clearTimeout(pressedTimerRef.current), []);
+
+  useEffect(() => {
+    if (playback) {
+      window.clearTimeout(pressedTimerRef.current);
+      setPressed(false);
+    }
+  }, [playback]);
+
+  const handleTapStart = useCallback(() => {
+    deck.pressStart();
+    setPressed(true);
+    window.clearTimeout(pressedTimerRef.current);
+    pressedTimerRef.current = window.setTimeout(() => setPressed(false), 1200);
+  }, [deck]);
+
+  const handleNeedsTap = useCallback((next: boolean) => {
+    setNeedsTap(next);
+    if (next) {
+      window.clearTimeout(pressedTimerRef.current);
+      setPressed(false);
+    }
+  }, []);
 
   // Reset per-song state when switching tracks (e.g. inside an album queue)
   useEffect(() => {
     blocked.current.clear();
     advancedRef.current = false;
+    window.clearTimeout(pressedTimerRef.current);
+    setPressed(false);
     setQuery(song);
     setVideos([]);
     setError('');
@@ -198,6 +245,7 @@ export const FullSong: React.FC<FullSongProps> = ({
   const replay = useCallback(() => {
     advancedRef.current = false;
     seekLockUntilRef.current = performance.now() + 700;
+    deck.pressStart();
     player.current?.seekTo(0, true);
     player.current?.playVideo();
     if (playback) {
@@ -319,7 +367,8 @@ export const FullSong: React.FC<FullSongProps> = ({
             state={showingVideo ? 'shown' : needsTap && clean ? 'tap' : 'hidden'}
             playerRef={player}
             onPlayback={onPlayback}
-            onNeedsTap={setNeedsTap}
+            onNeedsTap={handleNeedsTap}
+            onTapStart={handleTapStart}
             onError={onError}
           />
         )}
@@ -333,13 +382,20 @@ export const FullSong: React.FC<FullSongProps> = ({
                 if (query.trim()) void search(query.trim());
               }}
             >
-              <label className="search-field">
+              <div
+                className="search-field"
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest('button')) return;
+                  ytSearchInputRef.current?.focus();
+                }}
+              >
                 {searching ? (
                   <Loader2 size={20} className="spin" aria-hidden="true" />
                 ) : (
                   <Search size={20} aria-hidden="true" />
                 )}
                 <input
+                  ref={ytSearchInputRef}
                   type="search"
                   enterKeyHint="search"
                   autoComplete="off"
@@ -348,7 +404,21 @@ export const FullSong: React.FC<FullSongProps> = ({
                   value={query}
                   onChange={(e) => onQuery(e.target.value)}
                 />
-              </label>
+                {query.length > 0 && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    aria-label="Borrar búsqueda"
+                    onClick={() => {
+                      setQuery('');
+                      setError('');
+                      ytSearchInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </form>
             {error && (
               <p className="error" role="alert">
@@ -399,14 +469,19 @@ export const FullSong: React.FC<FullSongProps> = ({
       </div>
       {clean && (
         <>
-          {!playback && (
+          {!playback && needsTap && (
+            <div className="start-target" data-pressed={pressed || undefined} role="status">
+              <span className="start-ring" aria-hidden="true" />
+              <div className="start-hint">
+                <Play size={16} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                <span>Toca para que suene</span>
+              </div>
+            </div>
+          )}
+          {!playback && !needsTap && !pressed && (
             <div className="full-start" role="status">
-              {needsTap ? (
-                <Play size={26} fill="currentColor" strokeWidth={0} aria-hidden="true" />
-              ) : (
-                <Loader2 size={26} className="spin" aria-hidden="true" />
-              )}
-              <span>{needsTap ? 'Toca para que suene' : 'Poniendo la canción…'}</span>
+              <Loader2 size={26} className="spin" aria-hidden="true" />
+              <span>Poniendo la canción…</span>
             </div>
           )}
           {playback?.ended && !hasNext && (
@@ -492,6 +567,11 @@ export const FullSong: React.FC<FullSongProps> = ({
             <button type="button" className="btn" aria-pressed={showSleeve} onClick={onToggleSleeve}>
               <Disc3 size={18} aria-hidden="true" /> Funda
             </button>
+            {orbitActive && onResetOrbit && (
+              <button type="button" className="btn" onClick={onResetOrbit}>
+                <Compass size={18} aria-hidden="true" /> Centrar
+              </button>
+            )}
             {another}
             {copyBtn}
             {changeBtn}
@@ -551,21 +631,33 @@ const Seek: React.FC<{ playback: Playback; onSeek: (sec: number) => void }> = ({
 
 interface PlayerProps {
   videoId: string;
-  /** tap: out of the picture, but the next tap on the play button goes to it */
+  /** tap: out of the picture, but the next tap on the START button goes to it */
   state: 'shown' | 'tap' | 'hidden';
   playerRef: React.MutableRefObject<YoutubePlayer | null>;
   onPlayback: (playback: Playback | null) => void;
   onNeedsTap: (needsTap: boolean) => void;
+  onTapStart: () => void;
   onError: (message: string) => void;
 }
 
-/** Without news from the browser, how long to wait before asking for a tap */
-const TAP_AFTER_MS = 4000;
+/** Without news from the browser, how long to wait before zooming onto START for a tap */
+const TAP_AFTER_MS =
+  typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches ? 1600 : 3500;
 
-const Player: React.FC<PlayerProps> = ({ videoId, state, playerRef, onPlayback, onNeedsTap, onError }) => {
+const Player: React.FC<PlayerProps> = ({
+  videoId,
+  state,
+  playerRef,
+  onPlayback,
+  onNeedsTap,
+  onTapStart,
+  onError,
+}) => {
   const hostRef = useRef<HTMLDivElement>(null);
-  const events = useRef({ onError, onPlayback, onNeedsTap });
-  events.current = { onError, onPlayback, onNeedsTap };
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const events = useRef({ onError, onPlayback, onNeedsTap, onTapStart });
+  events.current = { onError, onPlayback, onNeedsTap, onTapStart };
   /** One player for all the videos: the first tap is good for the next ones too */
   const loadedId = useRef('');
   const wantedId = useRef(videoId);
@@ -651,7 +743,9 @@ const Player: React.FC<PlayerProps> = ({ videoId, state, playerRef, onPlayback, 
     // focus moves when the finger goes down, before the click
     let tapped = 0;
     const onBlur = () => {
-      if (host.contains(document.activeElement)) {
+      if (stateRef.current === 'tap' && host.contains(document.activeElement)) {
+        events.current.onTapStart();
+        waitingSince.current = performance.now();
         tapped = window.setTimeout(() => events.current.onNeedsTap(false), 500);
       }
     };
