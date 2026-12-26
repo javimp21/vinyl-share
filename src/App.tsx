@@ -1,9 +1,8 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ListMusic, Search, Tv } from 'lucide-react';
 import { TurntableStage, type FrameRect } from './components/TurntableStage';
 import { Transport } from './components/Transport';
 import { FullSong } from './components/FullSong';
-import { TvMode } from './components/TvMode';
 import { ExportDock } from './components/ExportDock';
 import { SearchPanel, type QuickPick } from './components/panel/SearchPanel';
 import { DiscTab, type KeyFormProps, type SaveResult } from './components/panel/DiscTab';
@@ -14,12 +13,13 @@ import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
 import { deriveRoomTheme } from './lib/roomTheme';
 import { cleanTitle } from './lib/caption';
-import { computeRigState, getTimelineMarkers, NON_MUSIC_DURATION } from './lib/timeline';
-import { runDeterministicMp4Export, type StageCaptureController } from './lib/exporterClient';
+import { computeRigState, getTimelineMarkers, nonMusicDuration } from './lib/timeline';
+import type { StageCaptureController } from './lib/exporterClient';
 import { LiveDeck } from './lib/liveDeck';
 import { beginLogin, completeLogin, isTvOffered, readTokens, SPOTIFY_CLIENT_ID } from './lib/spotify';
 import { useTvSession } from './lib/useTvSession';
 import { trackFromVideo } from './lib/youtube';
+import { buildShareUrl, parseShareUrl } from './lib/shareUrl';
 import { fetchVinylSuggestion, seedFor, vinylFromSuggestion } from './lib/vinylLook';
 import type {
   AlbumResult,
@@ -33,6 +33,8 @@ import type {
   VinylSuggestion,
   VinylVariant,
 } from './types';
+
+const TvMode = lazy(() => import('./components/TvMode').then((m) => ({ default: m.TvMode })));
 
 const INITIAL_VINYL: VinylConfig = {
   pattern: 'splatter',
@@ -88,6 +90,7 @@ export default function App() {
     showCaption: true,
     showSleeve: true,
     centerLabelMode: 'real',
+    fastIntro: false,
   });
 
   const [playDuration, setPlayDuration] = useState(14);
@@ -125,12 +128,18 @@ export default function App() {
   );
   const lastPaletteRef = useRef<CoverPalette | null>(null);
   const localBlobUrlRef = useRef<string | null>(null);
+  const localCoverBlobUrlRef = useRef<string | null>(null);
   const exportBlobUrlRef = useRef<string | null>(null);
+  const shareHydratedRef = useRef(false);
 
   const revokeLocalBlobUrl = useCallback(() => {
     if (localBlobUrlRef.current) {
       URL.revokeObjectURL(localBlobUrlRef.current);
       localBlobUrlRef.current = null;
+    }
+    if (localCoverBlobUrlRef.current) {
+      URL.revokeObjectURL(localCoverBlobUrlRef.current);
+      localCoverBlobUrlRef.current = null;
     }
   }, []);
 
@@ -152,6 +161,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (localBlobUrlRef.current) URL.revokeObjectURL(localBlobUrlRef.current);
+      if (localCoverBlobUrlRef.current) URL.revokeObjectURL(localCoverBlobUrlRef.current);
       if (exportBlobUrlRef.current) URL.revokeObjectURL(exportBlobUrlRef.current);
     };
   }, []);
@@ -162,19 +172,31 @@ export default function App() {
   const tv = useTvSession(tvOpen);
 
   const [fullOpen, setFullOpen] = useState(false);
+  const [fullSleeve, setFullSleeve] = useState(false);
   const [fullLights, setFullLights] = useState(false);
-  const fullDeck = useMemo(() => new LiveDeck(), [fullOpen]);
-  fullDeck.onLights = setFullLights;
+  const [fullDeck, setFullDeck] = useState(() => new LiveDeck());
+  const [queue, setQueue] = useState<TrackResult[]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
   const deckAreaRef = useRef<HTMLDivElement>(null);
   /** Something else drives the turntable, not the video timeline */
   const live = tvOpen || fullOpen;
+
+  useEffect(() => {
+    fullDeck.onLights = setFullLights;
+    return () => {
+      fullDeck.onLights = undefined;
+    };
+  }, [fullDeck]);
 
   const isExporting =
     exportProgress.status === 'preparing' ||
     exportProgress.status === 'rendering' ||
     exportProgress.status === 'encoding';
 
-  const timelineConfig = useMemo(() => ({ playDuration, fps: 30 }), [playDuration]);
+  const timelineConfig = useMemo(
+    () => ({ playDuration, fps: 30, fastIntro: sceneConfig.fastIntro }),
+    [playDuration, sceneConfig.fastIntro],
+  );
   const markers = useMemo(() => getTimelineMarkers(timelineConfig), [timelineConfig]);
   const rigSnapshot = useMemo(
     () => computeRigState(displayTime, timelineConfig, sceneConfig.cameraMode),
@@ -185,8 +207,8 @@ export default function App() {
   const effectiveAudioDuration = localAudio?.durationSec ?? previewDuration;
 
   const maxAudioStartOffset = useMemo(
-    () => Math.max(0, Math.floor(effectiveAudioDuration - playDuration)),
-    [effectiveAudioDuration, playDuration],
+    () => (activeAudioUrl ? Math.max(0, Math.floor(effectiveAudioDuration - playDuration)) : 0),
+    [activeAudioUrl, effectiveAudioDuration, playDuration],
   );
 
   // Clamp audio start offset whenever duration or playDuration shrinks available headroom
@@ -242,8 +264,9 @@ export default function App() {
   }, [muted]);
 
   useEffect(() => {
-    audioRef.current?.loadTrack(activeAudioUrl);
-  }, [activeAudioUrl]);
+    // Skip downloading 30s preview audio while FullSong/TvMode owns playback
+    audioRef.current?.loadTrack(live ? '' : activeAudioUrl);
+  }, [activeAudioUrl, live]);
 
   // Sync preview audio whenever playback state/time updates
   useEffect(() => {
@@ -489,7 +512,7 @@ export default function App() {
     return Boolean(next);
   }, []);
 
-  const runVinylLookup = useCallback(async (track: TrackResult, seed: number) => {
+  const runVinylLookup = useCallback(async (track: TrackResult, seed: number, applyBest = true) => {
     const reqId = selectReqIdRef.current;
     setLoadingVinylInfo(true);
     try {
@@ -498,6 +521,7 @@ export default function App() {
         // Another record was chosen while this one was being looked up
         if (reqId !== selectReqIdRef.current) return;
         setDetectedVariants(suggestion.variants ?? []);
+        if (!applyBest) return;
         const applied = applySuggestion(suggestion, seed);
         if (!applied && suggestion.foundRealVinyl && suggestion.pressingNote) {
           setVinylConfig((prev) => ({
@@ -515,13 +539,13 @@ export default function App() {
     }
   }, [applySuggestion]);
 
-  const loadTrackLook = useCallback(async (track: TrackResult, seed: number, reqId: number) => {
+  const loadTrackLook = useCallback(async (track: TrackResult, seed: number, reqId: number, applyVinyl = true) => {
     const palette = await extractCoverPalette(track.coverUrl, seed);
     if (reqId !== selectReqIdRef.current) return false;
     lastPaletteRef.current = palette;
-    setVinylConfig(buildVinylFromPalette(palette, seed));
+    if (applyVinyl) setVinylConfig(buildVinylFromPalette(palette, seed));
     setRoomColors(palette.room);
-    setRoomPick(null);
+    if (applyVinyl) setRoomPick(null);
     return true;
   }, []);
 
@@ -536,6 +560,9 @@ export default function App() {
         probeBrowserAudioDuration(blobUrl),
         readBasicId3Tags(file),
       ]);
+      if (tags.coverBlobUrl) {
+        localCoverBlobUrlRef.current = tags.coverBlobUrl;
+      }
 
       setLocalAudio({
         url: blobUrl,
@@ -545,6 +572,8 @@ export default function App() {
       setAudioStartOffset(0);
       audioRef.current?.resetTriggers();
 
+      const { coverBlobUrl, ...plainTags } = tags;
+
       try {
         const res = await fetch('/api/identify-audio', {
           method: 'POST',
@@ -552,14 +581,21 @@ export default function App() {
           body: JSON.stringify({
             filename: file.name,
             durationSec,
-            tags,
+            tags: plainTags,
           }),
         });
         if (res.ok) {
           const data = (await res.json()) as { detectedTrack?: TrackResult | null };
-          const detected = data.detectedTrack;
-          if (detected) {
+          const rawDetected = data.detectedTrack;
+          if (rawDetected) {
+            const detected: TrackResult = rawDetected.coverUrl
+              ? rawDetected
+              : coverBlobUrl
+                ? { ...rawDetected, coverUrl: coverBlobUrl }
+                : rawDetected;
             setSelectedTrack(detected);
+            setQueue([]);
+            setQueueIndex(0);
             setDetectedVariants([]);
             replaceExportProgress(IDLE_EXPORT);
             const seed = seedFor(detected.id);
@@ -595,32 +631,86 @@ export default function App() {
     }
   };
 
-  const handleSelectTrack = async (track: TrackResult) => {
-    audioRef.current?.unlock();
-    revokeLocalBlobUrl();
-    setSelectedTrack(track);
-    setLocalAudio(null);
-    setAudioStartOffset(0);
-    setPreviewDuration(29.5);
-    setDetectedVariants([]);
-    replaceExportProgress(IDLE_EXPORT);
-    setSearchOpen(false);
-    setSearchFocused(false);
-    // The song is what they came for: it plays whole right away
-    openFull();
-    const seed = seedFor(track.id);
-    const reqId = ++selectReqIdRef.current;
+  const openFull = useCallback(() => {
+    setIsPlaying(false);
+    audioRef.current?.stopMusic();
+    setFullLights(false);
+    setFullDeck(new LiveDeck());
+    setFullOpen(true);
+  }, []);
+  const closeFull = useCallback(() => setFullOpen(false), []);
 
-    // 1. Cover palette first, so record and room change right away
-    if (!(await loadTrackLook(track, seed, reqId))) return;
+  const handleSelectTrack = useCallback(
+    async (
+      track: TrackResult,
+      nextQueue?: TrackResult[],
+      nextQueueIndex?: number,
+      opts?: { mode?: 'play' | 'edit'; keepVinyl?: boolean; switchDisc?: boolean },
+    ) => {
+      audioRef.current?.unlock();
+      revokeLocalBlobUrl();
+      setSelectedTrack(track);
+      setLocalAudio(null);
+      setAudioStartOffset(0);
+      setPreviewDuration(29.5);
+      setDetectedVariants([]);
+      replaceExportProgress(IDLE_EXPORT);
+      setSearchOpen(false);
+      setSearchFocused(false);
+      if (nextQueue) {
+        setQueue(nextQueue);
+        setQueueIndex(nextQueueIndex ?? 0);
+      } else if (!opts?.switchDisc) {
+        setQueue([]);
+        setQueueIndex(0);
+      }
 
-    timeRef.current = 0;
-    setDisplayTime(0);
-    audioRef.current?.resetTriggers();
+      const mode = opts?.mode ?? 'play';
+      if (mode === 'play') {
+        if (opts?.switchDisc) {
+          setIsPlaying(false);
+          audioRef.current?.stopMusic();
+        } else {
+          openFull();
+        }
+      }
 
-    // 2. Check exhaustive real vinyl pressing via Discogs / MusicBrainz in background
-    void runVinylLookup(track, seed);
-  };
+      const seed = seedFor(track.id);
+      const reqId = ++selectReqIdRef.current;
+      const applyVinyl = !opts?.keepVinyl;
+
+      // 1. Cover palette first, so record and room change right away
+      if (!(await loadTrackLook(track, seed, reqId, applyVinyl))) return;
+
+      timeRef.current = 0;
+      setDisplayTime(0);
+      audioRef.current?.resetTriggers();
+
+      // 2. Check exhaustive real vinyl pressing via Discogs / MusicBrainz in background
+      void runVinylLookup(track, seed, applyVinyl);
+    },
+    [loadTrackLook, openFull, replaceExportProgress, revokeLocalBlobUrl, runVinylLookup],
+  );
+
+  const selectQueueIndex = useCallback(
+    (index: number) => {
+      const next = queue[index];
+      if (!next) return;
+      const sameAlbum = Boolean(selectedTrack?.album && next.album === selectedTrack.album);
+      setQueueIndex(index);
+      if (sameAlbum) {
+        // Same physical LP: keep the record on the platter and just hop the needle to the new groove
+        setSelectedTrack(next);
+        setLocalAudio(null);
+        setAudioStartOffset(0);
+        setPreviewDuration(29.5);
+        replaceExportProgress(IDLE_EXPORT);
+        return;
+      }
+      void handleSelectTrack(next, queue, index, { mode: 'play', switchDisc: true });
+    },
+    [handleSelectTrack, queue, replaceExportProgress, selectedTrack?.album],
+  );
 
   const handleApplyVariant = (variant: VinylVariant) => {
     const [c1, c2, c3] = variant.colors;
@@ -776,19 +866,30 @@ export default function App() {
     const controller = new AbortController();
     exportAbortRef.current = controller;
 
-    await runDeterministicMp4Export({
-      controller: stageRef.current,
-      track: selectedTrack,
-      audioUrlOverride: activeAudioUrl || null,
-      aspect: sceneConfig.aspect,
-      quality: sceneConfig.quality,
-      playDuration,
-      audioStartOffset,
-      fps: 30,
-      useLocalFfmpegFallback: localExportAvailable,
-      abortSignal: controller.signal,
-      onProgress: replaceExportProgress,
-    });
+    try {
+      const { runDeterministicMp4Export } = await import('./lib/exporterClient');
+      await runDeterministicMp4Export({
+        controller: stageRef.current,
+        track: selectedTrack,
+        audioUrlOverride: activeAudioUrl || null,
+        aspect: sceneConfig.aspect,
+        quality: sceneConfig.quality,
+        playDuration,
+        audioStartOffset,
+        fastIntro: sceneConfig.fastIntro,
+        fps: 30,
+        useLocalFfmpegFallback: localExportAvailable,
+        abortSignal: controller.signal,
+        onProgress: replaceExportProgress,
+      });
+    } catch {
+      replaceExportProgress({
+        status: 'error',
+        message: 'No se pudo cargar el módulo de exportación.',
+        frame: 0,
+        totalFrames: 0,
+      });
+    }
 
     exportAbortRef.current = null;
   };
@@ -796,6 +897,103 @@ export default function App() {
   const handleCancelExport = () => {
     exportAbortRef.current?.abort();
   };
+
+  const copyShareLink = useCallback(async (): Promise<boolean> => {
+    if (!selectedTrack) return false;
+    const url = buildShareUrl({
+      track: selectedTrack,
+      vinylConfig,
+      sceneConfig,
+      roomPick,
+      mode: fullOpen ? 'play' : 'edit',
+    });
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const input = document.createElement('input');
+      input.value = url;
+      document.body.appendChild(input);
+      input.select();
+      const ok = document.execCommand('copy');
+      input.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }, [fullOpen, roomPick, sceneConfig, selectedTrack, vinylConfig]);
+
+  // Hydrate state from a shared URL on first visit
+  useEffect(() => {
+    if (shareHydratedRef.current) return;
+    shareHydratedRef.current = true;
+    const shared = parseShareUrl(window.location.search);
+    if (!shared) return;
+
+    setSceneConfig((prev) => ({
+      ...prev,
+      ...(shared.environment ? { environment: shared.environment } : {}),
+      ...(shared.centerLabelMode ? { centerLabelMode: shared.centerLabelMode } : {}),
+      ...(shared.showSleeve !== undefined ? { showSleeve: shared.showSleeve } : {}),
+      ...(shared.dustCoverOpen !== undefined ? { dustCoverOpen: shared.dustCoverOpen } : {}),
+    }));
+    if (shared.roomPick) setRoomPick(shared.roomPick);
+    if (shared.vinyl) {
+      setVinylConfig((prev) => ({ ...prev, ...shared.vinyl }));
+    }
+
+    const applySharedDiscogs = async () => {
+      if (!shared.discogsId) return;
+      try {
+        const res = await fetch('/api/discogs-release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: shared.discogsId }),
+        });
+        if (!res.ok) return;
+        const suggestion = (await res.json()) as VinylSuggestion;
+        if (suggestion.variants?.length) setDetectedVariants(suggestion.variants);
+        if (!shared.vinyl) applySuggestion(suggestion, seedFor(shared.discogsId));
+      } catch {
+        // ignore
+      }
+    };
+
+    if (shared.videoId && !shared.trackId?.startsWith('itunes-') && !shared.trackId?.startsWith('deezer-')) {
+      const videoTrack = trackFromVideo({
+        id: shared.videoId,
+        title: shared.title || shared.query || 'YouTube',
+        channel: shared.artist || '',
+      });
+      void handleSelectTrack(videoTrack, undefined, undefined, {
+        mode: shared.mode,
+        keepVinyl: Boolean(shared.vinyl || shared.discogsId),
+      });
+      void applySharedDiscogs();
+      return;
+    }
+
+    if (!shared.query) return;
+    void fetch(`/api/search?q=${encodeURIComponent(shared.query)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { results?: TrackResult[] } | null) => {
+        const list = data?.results ?? [];
+        const chosen = (shared.trackId ? list.find((t) => t.id === shared.trackId) : undefined) ?? list[0];
+        if (!chosen) return;
+        const track = shared.videoId ? { ...chosen, videoId: shared.videoId } : chosen;
+        void handleSelectTrack(track, undefined, undefined, {
+          mode: shared.mode,
+          keepVinyl: Boolean(shared.vinyl || shared.discogsId),
+        });
+        void applySharedDiscogs();
+      })
+      .catch(() => {});
+  }, [applySuggestion, handleSelectTrack]);
 
   const openTv = useCallback(() => {
     if (!readTokens()) {
@@ -811,14 +1009,6 @@ export default function App() {
     if (document.fullscreenElement) void document.exitFullscreen();
     setTvOpen(false);
   }, []);
-
-  const openFull = () => {
-    setIsPlaying(false);
-    audioRef.current?.stopMusic();
-    setFullLights(false);
-    setFullOpen(true);
-  };
-  const closeFull = useCallback(() => setFullOpen(false), []);
 
   const retryTv = () => {
     setTvOpen(false);
@@ -836,9 +1026,15 @@ export default function App() {
     );
   }, [openTv]);
 
-  tv.deck.movingCamera = sceneConfig.cameraMode === 'dynamic';
-  tv.deck.withSleeve = tvSleeve;
-  fullDeck.movingCamera = tv.deck.movingCamera;
+  useEffect(() => {
+    tv.deck.movingCamera = sceneConfig.cameraMode === 'dynamic';
+    tv.deck.withSleeve = tvSleeve;
+  }, [sceneConfig.cameraMode, tv.deck, tvSleeve]);
+
+  useEffect(() => {
+    fullDeck.movingCamera = sceneConfig.cameraMode === 'dynamic';
+    fullDeck.withSleeve = fullSleeve;
+  }, [fullDeck, fullSleeve, sceneConfig.cameraMode]);
 
   const roomSource = tvOpen && tv.look ? tv.look.room[0] : (roomPick ?? roomColors[0]);
   const theme = useMemo(() => deriveRoomTheme(roomSource), [roomSource]);
@@ -863,6 +1059,12 @@ export default function App() {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', vars['--room']);
   }, [pageLit, theme]);
 
+  const hasMusic = Boolean(selectedTrack || localAudio);
+  const showSearch = searchOpen || !hasMusic;
+  // On phones the results need the whole screen
+  const searchExpanded =
+    showSearch && (hasMusic || searchFocused || searchQuery.trim() !== '' || browseView.kind !== 'search');
+
   // Tell the 3D stage where the exported frame sits on the page
   useLayoutEffect(() => {
     // In TV mode the picture is the whole window
@@ -877,18 +1079,7 @@ export default function App() {
     ro.observe(el);
     ro.observe(document.documentElement);
     return () => ro.disconnect();
-  }, [tvOpen, fullOpen]);
-  useLayoutEffect(() => {
-    if (live) return;
-    const r = frameElRef.current?.getBoundingClientRect();
-    if (r && r.width > 0) frameRef.current = { x: r.left, y: r.top, width: r.width, height: r.height };
-  });
-
-  const hasMusic = Boolean(selectedTrack || localAudio);
-  const showSearch = searchOpen || !hasMusic;
-  // On phones the results need the whole screen
-  const searchExpanded =
-    showSearch && (hasMusic || searchFocused || searchQuery.trim() !== '' || browseView.kind !== 'search');
+  }, [tvOpen, fullOpen, sceneConfig.aspect, showSearch, searchExpanded]);
 
   const closeSearch = () => {
     setSearchFocused(false);
@@ -935,9 +1126,9 @@ export default function App() {
   }
 
   const patchScene = (patch: Partial<SceneConfig>) => setSceneConfig((prev) => ({ ...prev, ...patch }));
-  const tvScene = useMemo<SceneConfig>(
-    () => ({ ...sceneConfig, showCaption: false, showSleeve: tvOpen && tvSleeve }),
-    [sceneConfig, tvOpen, tvSleeve],
+  const liveScene = useMemo<SceneConfig>(
+    () => ({ ...sceneConfig, showCaption: false, showSleeve: tvOpen ? tvSleeve : fullOpen ? fullSleeve : false }),
+    [sceneConfig, tvOpen, tvSleeve, fullOpen, fullSleeve],
   );
   const title = selectedTrack ? cleanTitle(selectedTrack.title) : (localAudio?.name ?? '');
 
@@ -953,7 +1144,7 @@ export default function App() {
       <div className="canvas-host">
         <Stage
           ref={stageRef}
-          sceneConfig={live ? tvScene : sceneConfig}
+          sceneConfig={live ? liveScene : sceneConfig}
           timelineConfig={timelineConfig}
           vinylConfig={(tvOpen && tv.look?.vinyl) || vinylConfig}
           theme={theme}
@@ -967,14 +1158,16 @@ export default function App() {
       </div>
 
       {tvOpen && (
-        <TvMode
-          session={tv}
-          showSleeve={tvSleeve}
-          onToggleSleeve={() => setTvSleeve((s) => !s)}
-          onLogin={() => void beginLogin()}
-          onRetry={retryTv}
-          onExit={closeTv}
-        />
+        <Suspense fallback={null}>
+          <TvMode
+            session={tv}
+            showSleeve={tvSleeve}
+            onToggleSleeve={() => setTvSleeve((s) => !s)}
+            onLogin={() => void beginLogin()}
+            onRetry={retryTv}
+            onExit={closeTv}
+          />
+        </Suspense>
       )}
 
       {fullOpen && selectedTrack && (
@@ -982,6 +1175,17 @@ export default function App() {
           title={title}
           artist={selectedTrack.artist}
           chosenId={selectedTrack.videoId}
+          trackIndex={queueIndex}
+          trackCount={queue.length}
+          showSleeve={fullSleeve}
+          onToggleSleeve={() => setFullSleeve((s) => !s)}
+          onPrevTrack={queueIndex > 0 ? () => selectQueueIndex(queueIndex - 1) : undefined}
+          onNextTrack={queueIndex < queue.length - 1 ? () => selectQueueIndex(queueIndex + 1) : undefined}
+          onChangeTrack={() => {
+            setFullOpen(false);
+            setSearchOpen(true);
+          }}
+          onCopyLink={copyShareLink}
           deck={fullDeck}
           deckAreaRef={deckAreaRef}
           onExit={closeFull}
@@ -1140,12 +1344,14 @@ export default function App() {
                     playDuration={playDuration}
                     onPlayDurationChange={(sec) => {
                       setPlayDuration(sec);
-                      if (timeRef.current > sec + NON_MUSIC_DURATION) {
+                      if (timeRef.current > sec + nonMusicDuration(sceneConfig.fastIntro)) {
                         timeRef.current = 0;
                         setDisplayTime(0);
                       }
                     }}
                     totalDuration={markers.totalDuration}
+                    audioUrl={activeAudioUrl}
+                    audioDurationSec={effectiveAudioDuration}
                     audioStartOffset={audioStartOffset}
                     maxAudioStartOffset={maxAudioStartOffset}
                     onAudioStartOffsetChange={setAudioStartOffset}
@@ -1159,7 +1365,14 @@ export default function App() {
                 )}
               </div>
             </fieldset>
-            <ExportDock progress={exportProgress} onExport={() => void handleExport()} onCancel={handleCancelExport} />
+            <ExportDock
+              progress={exportProgress}
+              hasAudio={Boolean(activeAudioUrl)}
+              onGoToVideo={() => setTab('video')}
+              onCopyLink={selectedTrack ? copyShareLink : undefined}
+              onExport={() => void handleExport()}
+              onCancel={handleCancelExport}
+            />
           </>
         )}
       </aside>

@@ -1,23 +1,21 @@
-import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import {
+  buildIdentifiedTrackResponse,
   getAlbumTracks,
   getArtistReleases,
-  identifyTrackFromAudio,
   searchCatalog,
-  type TrackResult,
 } from './search.js';
 import { clearTavilyCache, lookupDiscogsReleaseById, lookupVinylPressing } from './discogs.js';
-import { extractEmbeddedCover, isAllowedRemoteUrl, probeAudioMetadata } from './audio.js';
+import { fetchAllowedRemote, isAllowedRemoteUrl, RemoteFetchError } from './audio.js';
 import { attachExportWebSocket } from './exporter.js';
-import { searchSongVideos } from './youtube.js';
+import { normalizeYoutubeQuery, searchSongVideos } from './youtube.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,7 +48,7 @@ await mkdir(EXPORTS_DIR, { recursive: true });
 await mkdir(CACHE_DIR, { recursive: true });
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/ }));
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) => {
@@ -127,7 +125,7 @@ app.get('/api/search', async (req, res) => {
 });
 
 app.get('/api/youtube', async (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const q = normalizeYoutubeQuery(typeof req.query.q === 'string' ? req.query.q : '');
   try {
     res.json({ videos: q ? await searchSongVideos(q) : [] });
   } catch (err) {
@@ -194,225 +192,59 @@ app.post('/api/discogs-release', async (req, res) => {
 
 app.get('/api/image', async (req, res) => {
   const target = typeof req.query.url === 'string' ? req.query.url : '';
-  if (!target || !isAllowedRemoteUrl(target)) {
+  if (!target || !isAllowedRemoteUrl(target, 'image')) {
     res.status(400).send('Invalid image URL');
     return;
   }
   try {
-    const upstream = await fetch(target, {
-      headers: { 'User-Agent': 'VinylShareATLP70XBT/1.0' },
-    });
-    if (!upstream.ok) {
-      res.status(upstream.status).send('Image fetch failed');
+    const remote = await fetchAllowedRemote(target, 'image');
+    res.setHeader('Content-Type', remote.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(remote.buffer);
+  } catch (err) {
+    if (err instanceof RemoteFetchError) {
+      res.status(err.statusCode).send(err.message);
       return;
     }
-    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
-    const data = Buffer.from(await upstream.arrayBuffer());
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(data);
-  } catch {
     res.status(502).send('Image proxy failed');
   }
 });
 
 app.get('/api/audio', async (req, res) => {
   const target = typeof req.query.url === 'string' ? req.query.url : '';
-  if (!target || !isAllowedRemoteUrl(target)) {
+  if (!target || !isAllowedRemoteUrl(target, 'audio')) {
     res.status(400).send('Invalid audio URL');
     return;
   }
   try {
-    const headers: Record<string, string> = {
-      'User-Agent': 'VinylShareATLP70XBT/1.0',
-    };
-    if (req.headers.range) {
-      headers.Range = req.headers.range;
-    }
-    const upstream = await fetch(target, { headers });
-    if (!upstream.ok && upstream.status !== 206) {
-      res.status(upstream.status).send('Audio fetch failed');
+    const range = typeof req.headers.range === 'string' && req.headers.range ? req.headers.range : undefined;
+    const remote = await fetchAllowedRemote(target, 'audio', { range });
+    res.status(remote.status);
+    res.setHeader('Content-Type', remote.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    if (remote.contentLength) res.setHeader('Content-Length', remote.contentLength);
+    if (remote.contentRange) res.setHeader('Content-Range', remote.contentRange);
+    if (remote.acceptRanges) res.setHeader('Accept-Ranges', remote.acceptRanges);
+    res.send(remote.buffer);
+  } catch (err) {
+    if (err instanceof RemoteFetchError) {
+      res.status(err.statusCode).send(err.message);
       return;
     }
-    res.status(upstream.status);
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-      const val = upstream.headers.get(key);
-      if (val) res.setHeader(key, val);
-    }
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    res.send(buf);
-  } catch {
     res.status(502).send('Audio proxy failed');
   }
 });
 
-const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.flac', '.ogg', '.aac']);
-
-app.post(
-  '/api/upload-audio',
-  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '45mb' }),
-  async (req, res) => {
-    const body = req.body as Buffer | undefined;
-    if (!body || !Buffer.isBuffer(body) || body.length < 128) {
-      res.status(400).json({ error: 'Archivo de audio vacío o inválido.' });
-      return;
-    }
-    const rawHeader = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : '';
-    const decodedName = (() => {
-      try {
-        return decodeURIComponent(rawHeader);
-      } catch {
-        return rawHeader;
-      }
-    })();
-    const rawExt = extname(basename(decodedName)).toLowerCase();
-    const ext = ALLOWED_AUDIO_EXTS.has(rawExt) ? rawExt : '.mp3';
-    const hash = createHash('sha1').update(body).digest('hex').slice(0, 16);
-    const filename = `local-${hash}${ext}`;
-    const filePath = join(CACHE_DIR, filename);
-
-    try {
-      await writeFile(filePath, body);
-      const localAudioUrl = `/api/local-audio/${encodeURIComponent(filename)}`;
-      const meta = await probeAudioMetadata(filePath);
-      const identified = await identifyTrackFromAudio({
-        filename: decodedName,
-        tags: meta,
-        durationSec: meta.durationSec,
-      });
-
-      const genericNameRe =
-        /^(nota\s*de\s*voz|voice|recording|audio|track|pista|grabacion|grabaci[oó]n|untitled|sin\s*titulo|clip|test|tmp|file)[\s_-]*\d*$/i;
-
-      let detectedTrack: (Omit<TrackResult, 'source'> & { source: 'itunes' | 'deezer' | 'local' }) | null =
-        identified.track;
-
-      if (
-        !detectedTrack &&
-        identified.hintTitle &&
-        (Boolean(meta.title) || Boolean(identified.hintArtist) || !genericNameRe.test(identified.hintTitle))
-      ) {
-        let coverUrl = '';
-        if (meta.hasEmbeddedCover) {
-          const coverName = `cover-${hash}.jpg`;
-          const coverPath = join(CACHE_DIR, coverName);
-          if (await extractEmbeddedCover(filePath, coverPath)) {
-            coverUrl = `/api/local-cover/${encodeURIComponent(coverName)}`;
-          }
-        }
-        detectedTrack = {
-          id: `local-${hash}`,
-          title: identified.hintTitle,
-          artist: identified.hintArtist || '',
-          album: identified.hintAlbum || identified.hintTitle,
-          coverUrl,
-          previewUrl: localAudioUrl,
-          releaseYear: meta.year,
-          durationMs: Math.round(meta.durationSec * 1000),
-          source: 'local',
-        };
-      }
-
-      res.json({
-        url: localAudioUrl,
-        filename,
-        durationSec: meta.durationSec,
-        detectedTrack,
-      });
-    } catch {
-      res.status(500).json({ error: 'No se pudo guardar el audio local.' });
-    }
-  },
-);
-
 app.post('/api/identify-audio', async (req, res) => {
-  const filename = typeof req.body?.filename === 'string' ? req.body.filename : '';
-  const durationSec =
-    typeof req.body?.durationSec === 'number' && Number.isFinite(req.body.durationSec)
-      ? req.body.durationSec
-      : undefined;
-  const rawTags = req.body?.tags && typeof req.body.tags === 'object' ? req.body.tags : {};
-  const tags = {
-    title: typeof rawTags.title === 'string' ? rawTags.title : undefined,
-    artist: typeof rawTags.artist === 'string' ? rawTags.artist : undefined,
-    album: typeof rawTags.album === 'string' ? rawTags.album : undefined,
-    year:
-      typeof rawTags.year === 'number' && Number.isFinite(rawTags.year)
-        ? rawTags.year
-        : undefined,
-  };
-
-  if (!filename.trim() && !tags.title) {
-    res.json({ detectedTrack: null });
-    return;
-  }
-
   try {
-    const identified = await identifyTrackFromAudio({ filename, tags, durationSec });
-    const genericNameRe =
-      /^(nota\s*de\s*voz|voice|recording|audio|track|pista|grabacion|grabaci[oó]n|untitled|sin\s*titulo|clip|test|tmp|file)[\s_-]*\d*$/i;
-
-    let detectedTrack: (Omit<TrackResult, 'source'> & { source: 'itunes' | 'deezer' | 'local' }) | null =
-      identified.track;
-
-    if (
-      !detectedTrack &&
-      identified.hintTitle &&
-      (Boolean(tags.title) || Boolean(identified.hintArtist) || !genericNameRe.test(identified.hintTitle))
-    ) {
-      const idHash = createHash('sha1')
-        .update(`${filename}|${identified.hintArtist || ''}|${identified.hintTitle}`)
-        .digest('hex')
-        .slice(0, 12);
-      detectedTrack = {
-        id: `local-${idHash}`,
-        title: identified.hintTitle,
-        artist: identified.hintArtist || '',
-        album: identified.hintAlbum || identified.hintTitle,
-        coverUrl: '',
-        previewUrl: '',
-        releaseYear: tags.year,
-        durationMs: durationSec ? Math.round(durationSec * 1000) : undefined,
-        source: 'local',
-      };
-    }
-
-    res.json({ detectedTrack });
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    res.json(await buildIdentifiedTrackResponse(body));
   } catch {
     res.json({ detectedTrack: null });
   }
-});
-
-app.get('/api/local-cover/:filename', (req, res) => {
-  const safeName = basename(req.params.filename);
-  if (!safeName.startsWith('cover-') || extname(safeName).toLowerCase() !== '.jpg') {
-    res.status(400).send('Invalid cover file');
-    return;
-  }
-  const filePath = join(CACHE_DIR, safeName);
-  if (!existsSync(filePath)) {
-    res.status(404).send('Cover not found');
-    return;
-  }
-  res.setHeader('Content-Type', 'image/jpeg');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-  res.sendFile(filePath);
-});
-
-app.get('/api/local-audio/:filename', (req, res) => {
-  const safeName = basename(req.params.filename);
-  if (!safeName.startsWith('local-') || !ALLOWED_AUDIO_EXTS.has(extname(safeName).toLowerCase())) {
-    res.status(400).send('Invalid audio file');
-    return;
-  }
-  const filePath = join(CACHE_DIR, safeName);
-  if (!existsSync(filePath)) {
-    res.status(404).send('Local audio not found');
-    return;
-  }
-  res.sendFile(filePath);
 });
 
 app.get('/api/exports/:filename', (req, res) => {

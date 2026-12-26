@@ -80,6 +80,14 @@ export const RETURN_TAIL_DURATION = 3.2;
 /** Everything in the video that is not music: intro + placing + tonearm return. */
 export const NON_MUSIC_DURATION = INTRO_TIME + NEEDLE_DROP_TIME + RETURN_TAIL_DURATION;
 
+// Fast intro: record already spinning on the platter, close-up needle drop (~2s), quick lift out
+export const FAST_NEEDLE_DROP_TIME = 1.95;
+export const FAST_RETURN_TAIL_DURATION = 1.8;
+export const FAST_NON_MUSIC_DURATION = FAST_NEEDLE_DROP_TIME + FAST_RETURN_TAIL_DURATION;
+
+export const nonMusicDuration = (fastIntro?: boolean): number =>
+  fastIntro ? FAST_NON_MUSIC_DURATION : NON_MUSIC_DURATION;
+
 // Lights go down as the hands bring the record, then its color floods the room on needle drop.
 // The video starts and ends fully lit: good thumbnail, and the loop has no visible seam.
 const DIM_START = 0.15;
@@ -89,6 +97,16 @@ const FLOOD_DURATION = 2.1;
 
 export function getTimelineMarkers(cfg: TimelineConfig): TimelineMarkers {
   const playDuration = Math.max(6, Math.min(26, cfg.playDuration || 14));
+  if (cfg.fastIntro) {
+    const needleLiftTime = FAST_NEEDLE_DROP_TIME + playDuration;
+    return {
+      placeEndTime: 0,
+      buttonPressTime: -1,
+      needleDropTime: FAST_NEEDLE_DROP_TIME,
+      needleLiftTime,
+      totalDuration: needleLiftTime + FAST_RETURN_TAIL_DURATION,
+    };
+  }
   const needleLiftTime = INTRO_TIME + NEEDLE_DROP_TIME + playDuration;
   return {
     placeEndTime: INTRO_TIME + PLACE_END_TIME,
@@ -263,6 +281,29 @@ function computePlatterAngle(
   return { angle: angleAtSlow + W * rampDownDur * 0.5, rpm: 0 };
 }
 
+function buildFastShots(liftTime: number, endTime: number): Shot[] {
+  const stylusX = ARM_PIVOT_POS[0] + ARM_EFFECTIVE_LENGTH * Math.sin(ARM_YAW_LEAD_IN);
+  const stylusZ = ARM_PIVOT_POS[2] + ARM_EFFECTIVE_LENGTH * Math.cos(ARM_YAW_LEAD_IN);
+  const music = liftTime - FAST_NEEDLE_DROP_TIME;
+  return [
+    { t: 0, target: [stylusX - 0.14, 0.78, stylusZ - 0.12], distance: 3.4, elevation: 23, azimuth: -24, fov: 28 },
+    { t: FAST_NEEDLE_DROP_TIME, target: [stylusX - 0.12, 0.78, stylusZ - 0.12], distance: 2.9, elevation: 21, azimuth: -22, fov: 28 },
+    { t: FAST_NEEDLE_DROP_TIME + Math.min(2.4, music * 0.34), ...HERO, distance: 12.8, elevation: 32, azimuth: 5 },
+    { t: FAST_NEEDLE_DROP_TIME + music * 0.68, target: [-0.22, 0.7, 0.02], distance: 7.7, elevation: 56, azimuth: -12, fov: 28 },
+    { t: endTime, ...HERO },
+  ];
+}
+
+const HIDDEN_HAND_STATE: HandPoseState = {
+  visible: false,
+  position: [0, -20, 0],
+  rotation: [0, 0, 0],
+  gripAmount: 0,
+  pointAmount: 0,
+  fingerSpread: 0,
+  opacity: 0,
+};
+
 export function computeRigState(
   rawTime: number,
   cfg: TimelineConfig,
@@ -270,6 +311,80 @@ export function computeRigState(
 ): RigState {
   const abs = getTimelineMarkers(cfg);
   const videoTime = Math.max(0, Math.min(abs.totalDuration, rawTime));
+
+  if (cfg.fastIntro) {
+    const t = videoTime;
+    const restPos: [number, number, number] = [PLATTER_POS[0], VINYL_REST_Y, PLATTER_POS[2]];
+    const spin = computePlatterAngle(
+      t,
+      -0.6,
+      0.7,
+      abs.needleLiftTime + 0.5,
+      abs.totalDuration - 0.15,
+    );
+
+    let armYaw = ARM_YAW_LEAD_IN;
+    let armLift = 0;
+    const fastStartYaw = lerp(ARM_YAW_REST, ARM_YAW_LEAD_IN, 0.45);
+    if (t < 1.1) {
+      armYaw = lerp(fastStartYaw, ARM_YAW_LEAD_IN, smootherstep(seg(t, 0, 1.1)));
+      armLift = 0.088;
+    } else if (t < FAST_NEEDLE_DROP_TIME) {
+      armYaw = ARM_YAW_LEAD_IN;
+      armLift = 0.088 * (1 - smootherstep(seg(t, 1.1, FAST_NEEDLE_DROP_TIME)));
+    } else if (t < abs.needleLiftTime) {
+      armYaw = ARM_YAW_LEAD_IN;
+      armLift = 0;
+    } else if (t < abs.needleLiftTime + 0.45) {
+      armYaw = ARM_YAW_LEAD_IN;
+      armLift = 0.09 * smoothstep(seg(t, abs.needleLiftTime, abs.needleLiftTime + 0.45));
+    } else {
+      armYaw = lerp(
+        ARM_YAW_LEAD_IN,
+        ARM_YAW_REST,
+        smootherstep(seg(t, abs.needleLiftTime + 0.45, abs.totalDuration)),
+      );
+      armLift = 0.09;
+    }
+
+    const btLedColor: 'red' | 'blue' = t < abs.totalDuration - 0.3 ? 'blue' : 'red';
+    const btLedIntensity =
+      btLedColor === 'blue' ? 2.4 + Math.sin(t * 2.5) * 0.25 : 1.5 + Math.sin(t * 3.0) * 0.35;
+
+    let phase: RigState['phase'] = 'stopped';
+    if (t < FAST_NEEDLE_DROP_TIME) phase = 'starting';
+    else if (t < abs.needleLiftTime) phase = 'playing';
+    else if (t < abs.totalDuration - 0.1) phase = 'returning';
+
+    const camera =
+      cameraMode === 'dynamic'
+        ? sampleCamera(buildFastShots(abs.needleLiftTime, abs.totalDuration), t)
+        : sampleCamera([{ t: 0, ...HERO }], 0);
+
+    const lit = seg(t, FAST_NEEDLE_DROP_TIME + 0.08, FAST_NEEDLE_DROP_TIME + 1.63);
+
+    return {
+      time: videoTime,
+      phase,
+      vinylPos: restPos,
+      vinylTilt: [0, 0, 0],
+      vinylSpinAngle: spin.angle,
+      platterSpinAngle: spin.angle,
+      platterRpm: spin.rpm,
+      armYaw,
+      armLift,
+      startButtonPress: 0,
+      btLedColor,
+      btLedIntensity,
+      leftHand: HIDDEN_HAND_STATE,
+      rightHand: HIDDEN_HAND_STATE,
+      lit,
+      cameraPos: camera.position,
+      cameraTarget: camera.target,
+      cameraFov: camera.fov,
+    };
+  }
+
   // From here on everything is measured from the end of the intro
   const t = videoTime - INTRO_TIME;
   const m = {

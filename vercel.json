@@ -9,7 +9,7 @@
   },
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|models/|apple-touch-icon\\.png).*)",
+      "source": "/((?!api/|assets/|models/|apple-touch-icon\\.png|og\\.jpg).*)",
       "destination": "/index.html"
     }
   ]

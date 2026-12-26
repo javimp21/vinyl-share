@@ -125,8 +125,8 @@ function paintProceduralVinylAlbedo(canvas: HTMLCanvasElement, cfg: VinylConfig)
     ctx.fillRect(-R, 0, size, R);
     ctx.restore();
   } else if (cfg.pattern === 'marble' || cfg.pattern === 'swirl') {
-    // Computed at 1024 and scaled up: these patterns are smooth, and 2048 would cost 4x on phones
-    const n0 = Math.min(1024, size);
+    // Computed at 512 and scaled up: smooth organic veins read identically under 3D groove bump
+    const n0 = Math.min(512, size);
     const c0 = n0 / 2;
     const img = ctx.createImageData(n0, n0);
     const data = img.data;
@@ -325,27 +325,12 @@ export async function drawVinylAlbedoToCanvas(
   }
 }
 
-export function createVinylAlbedoTexture(cfg: VinylConfig): THREE.CanvasTexture {
-  const size = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  paintProceduralVinylAlbedo(canvas, cfg);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-export function createVinylGrooveBumpAndRoughness(): {
+export function createVinylGrooveBumpAndRoughness(size = 2048): {
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   anisotropyMap: THREE.CanvasTexture;
 } {
   // Bump & Roughness share exact radial groove layout
-  const size = 2048;
   const bumpCanvas = document.createElement('canvas');
   bumpCanvas.width = size;
   bumpCanvas.height = size;
@@ -569,18 +554,4 @@ export async function drawCenterLabelToCanvas(
   } catch {
     // Keep clean warm-white fallback
   }
-}
-
-export async function createCenterLabelTexture(
-  params: CenterLabelParams,
-): Promise<THREE.CanvasTexture> {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  await drawCenterLabelToCanvas(canvas, params);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
 }

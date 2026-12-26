@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, FileAudio, Search, User, X, Youtube } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronRight, FileAudio, Play, Search, User, X, Youtube } from 'lucide-react';
 import type { AlbumResult, ArtistResult, SearchBrowseView, TrackResult, VinylPattern } from '../../types';
 import { searchSongVideos, type SongVideo } from '../../lib/youtube';
 import { VideoRows } from '../VideoRows';
@@ -21,7 +21,7 @@ export const QUICK_PICKS: QuickPick[] = [
   { query: 'Kendrick Lamar HUMBLE', title: 'HUMBLE.', artist: 'Kendrick Lamar', pattern: 'solid', colors: ['#c4252b', '#7d1217', '#f0e6dc'] },
 ];
 
-type Filter = 'all' | 'tracks' | 'artists' | 'albums';
+type Filter = 'all' | 'tracks' | 'artists' | 'albums' | 'youtube';
 
 interface SearchPanelProps {
   query: string;
@@ -39,7 +39,7 @@ interface SearchPanelProps {
   onOpenAlbum: (album: AlbumResult, fromArtist?: ArtistResult) => void;
   onBrowseBack: () => void;
   selectedTrackId?: string;
-  onSelectTrack: (track: TrackResult) => void;
+  onSelectTrack: (track: TrackResult, queue?: TrackResult[], queueIndex?: number) => void;
   onSelectVideo: (video: SongVideo) => void;
   onQuickPick: (pick: QuickPick) => void;
   busyPick: string | null;
@@ -120,9 +120,15 @@ const AlbumRow: React.FC<{ album: AlbumResult; showArtist?: boolean; onClick: ()
 );
 
 /** For what the music catalogue does not have. It waits for a tap: there are 100 searches a day for the whole site */
-const YoutubeSearch: React.FC<{ query: string; onPick: (video: SongVideo) => void }> = ({ query, onPick }) => {
+const YoutubeSearch: React.FC<{ query: string; auto?: boolean; onPick: (video: SongVideo) => void }> = ({
+  query,
+  auto = false,
+  onPick,
+}) => {
   const [videos, setVideos] = useState<SongVideo[]>([]);
   const [status, setStatus] = useState<'idle' | 'searching' | 'done' | 'failed'>('idle');
+  const triggeredRef = useRef(false);
+
   const search = () => {
     setStatus('searching');
     searchSongVideos(query).then(
@@ -133,6 +139,14 @@ const YoutubeSearch: React.FC<{ query: string; onPick: (video: SongVideo) => voi
       () => setStatus('failed'),
     );
   };
+
+  useEffect(() => {
+    if (auto && !triggeredRef.current && query.trim()) {
+      triggeredRef.current = true;
+      search();
+    }
+  });
+
   if (status === 'done' && videos.length) {
     return (
       <>
@@ -281,6 +295,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
                   ['tracks', 'Canciones'],
                   ['artists', 'Artistas'],
                   ['albums', 'Álbumes'],
+                  ['youtube', 'YouTube'],
                 ] as Array<[Filter, string]>
               ).map(([val, text]) => (
                 <button key={val} type="button" role="radio" aria-checked={filter === val} onClick={() => setFilter(val)}>
@@ -288,22 +303,26 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
                 </button>
               ))}
             </div>
-            <div className="rows">
-              {shown.artists.map((a) => (
-                <ArtistRow key={a.id} artist={a} onClick={() => onOpenArtist(a)} />
-              ))}
-              {shown.albums.map((a) => (
-                <AlbumRow key={a.id} album={a} onClick={() => onOpenAlbum(a)} />
-              ))}
-              {shown.tracks.map((t) => (
-                <TrackRow key={t.id} track={t} selected={t.id === selectedTrackId} onClick={() => onSelectTrack(t)} />
-              ))}
-              {shownCount === 0 && <p className="empty">Nada en esta categoría. Mira en «Todo».</p>}
-            </div>
+            {filter === 'youtube' ? (
+              <YoutubeSearch key={`yt-${query.trim()}`} query={query.trim()} auto onPick={onSelectVideo} />
+            ) : (
+              <div className="rows">
+                {shown.artists.map((a) => (
+                  <ArtistRow key={a.id} artist={a} onClick={() => onOpenArtist(a)} />
+                ))}
+                {shown.albums.map((a) => (
+                  <AlbumRow key={a.id} album={a} onClick={() => onOpenAlbum(a)} />
+                ))}
+                {shown.tracks.map((t) => (
+                  <TrackRow key={t.id} track={t} selected={t.id === selectedTrackId} onClick={() => onSelectTrack(t)} />
+                ))}
+                {shownCount === 0 && <p className="empty">Nada en esta categoría. Mira en «Todo».</p>}
+              </div>
+            )}
           </>
         )}
 
-        {browseView.kind === 'search' && hasSearched && !searching && (
+        {browseView.kind === 'search' && hasSearched && !searching && !hasResults && (
           <YoutubeSearch key={query.trim()} query={query.trim()} onPick={onSelectVideo} />
         )}
 
@@ -359,13 +378,23 @@ export const SearchPanel: React.FC<SearchPanelProps> = (props) => {
 
         {browseView.kind === 'album' && !browseView.loading && !browseView.error && (
           <div className="rows">
+            {browseView.tracks.length > 1 && (
+              <button
+                type="button"
+                className="btn btn-solid album-play"
+                onClick={() => onSelectTrack(browseView.tracks[0], browseView.tracks, 0)}
+              >
+                <Play size={18} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                Poner álbum entero
+              </button>
+            )}
             {browseView.tracks.map((t, i) => (
               <button
                 key={t.id}
                 type="button"
                 className="row row-track"
                 aria-current={t.id === selectedTrackId || undefined}
-                onClick={() => onSelectTrack(t)}
+                onClick={() => onSelectTrack(t, browseView.tracks, i)}
               >
                 <span className="row-num">{t.trackNumber ?? i + 1}</span>
                 <span className="row-text">

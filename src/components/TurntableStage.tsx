@@ -44,6 +44,8 @@ interface InnerSceneHandle {
 
 const CAPTION_DISTANCE = 1;
 const SCRIM_H = 470;
+const IS_MOBILE =
+  typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
 /** Relative luminance of a linear color */
 const lum = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -131,6 +133,14 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       texture.anisotropy = 8;
       return { canvas, texture, scrim: createScrimTexture(), scrimGeometry: createScrimGeometry() };
     }, []);
+
+    useEffect(() => {
+      return () => {
+        overlay.texture.dispose();
+        overlay.scrim.dispose();
+        overlay.scrimGeometry.dispose();
+      };
+    }, [overlay]);
 
     useEffect(() => {
       let alive = true;
@@ -224,6 +234,11 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
           camera.fov = THREE.MathUtils.radToDeg(Math.atan(half)) * 2;
         }
       }
+      // Tall 9:16 video/frame needs a wider lens so turntable, hands, and sleeve all fit
+      if (!liveDeck && aspect < 0.78) {
+        const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * (0.78 / aspect);
+        camera.fov = THREE.MathUtils.radToDeg(Math.atan(half)) * 2;
+      }
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
 
@@ -237,7 +252,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
       view.unit = Math.max(0.02, Math.hypot((b.x - a.x) * viewAspect, b.y - a.y));
       view.aspect = viewAspect;
       view.squash = Math.max(0.42, -dir.y);
-      roomRef.current?.setLight(rig.lit, view);
+      roomRef.current?.setLight(rig.lit, view, Boolean(exporting));
       const lights = environment === 'desk' ? 1 : THREE.MathUtils.smoothstep(rig.lit, 0, 1);
       scene.environmentIntensity = 0.45 + 0.55 * lights;
 
@@ -302,9 +317,18 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         exportSizeRef.current = null;
         const prev = prevRef.current;
         if (!prev) return;
-        Object.assign(gl.domElement.style, { position: '', left: '', top: '' });
+        Object.assign(gl.domElement.style, {
+          position: '',
+          left: '',
+          top: '',
+          width: '100%',
+          height: '100%',
+        });
+        const parent = gl.domElement.parentElement;
+        const w = parent?.clientWidth || prev.width;
+        const h = parent?.clientHeight || prev.height;
         setDpr(prev.dpr);
-        setSize(prev.width, prev.height, true);
+        setSize(w, h, false);
         prevRef.current = null;
       },
     }));
@@ -345,10 +369,10 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
 
     return (
       <>
-        <SoftShadows size={22} samples={9} focus={0.4} />
+        {!IS_MOBILE && <SoftShadows size={22} samples={9} focus={0.4} />}
 
         {/* Softboxes. Only seen as reflections on the metal, the acrylic and the grooves */}
-        <Environment resolution={256} frames={1}>
+        <Environment key={environment === 'desk' ? 'desk' : theme.room} resolution={128} frames={1}>
           <color attach="background" args={['#15161a']} />
           <Lightformer form="rect" intensity={2.2} color="#fff9f0" scale={[10, 4, 1]} position={[0, 7, -4]} rotation={[Math.PI / 2, 0, 0]} />
           <Lightformer form="rect" intensity={1.5} color="#eef3ff" scale={[5, 5, 1]} position={[-7, 3.6, 2]} rotation={[0, Math.PI / 2, 0]} />
@@ -506,7 +530,7 @@ export const TurntableStage = forwardRef<StageCaptureController, TurntableStageP
     <StageErrorBoundary>
       <Canvas
         shadows
-        dpr={[1, 2]}
+        dpr={IS_MOBILE ? [1, 1.5] : [1, 2]}
         camera={{ position: [0, 7, 11], fov: 28, near: 0.1, far: 60 }}
         gl={{
           preserveDrawingBuffer: true,

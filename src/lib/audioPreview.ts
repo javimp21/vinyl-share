@@ -47,11 +47,37 @@ export class LiveAudioController {
     this.ensureContext();
   }
 
+  private releaseMusicElement() {
+    if (this.musicSource) {
+      try {
+        this.musicSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.musicSource = null;
+    }
+    if (this.musicGain) {
+      try {
+        this.musicGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.musicGain = null;
+    }
+    if (this.musicEl) {
+      this.musicEl.pause();
+      this.musicEl.removeAttribute('src');
+      this.musicEl.load();
+      this.musicEl = null;
+    }
+  }
+
   public loadTrack(previewUrl: string) {
     if (previewUrl === this.currentUrl) return;
     this.currentUrl = previewUrl;
     this.audioDuration = 29.5;
     this.stopMusic();
+    this.releaseMusicElement();
 
     if (!previewUrl) return;
     const proxied =
@@ -63,11 +89,11 @@ export class LiveAudioController {
 
     const el = new Audio(proxied);
     el.crossOrigin = 'anonymous';
-    el.preload = 'auto';
+    el.preload = 'metadata';
     el.volume = 1;
     el.setAttribute('playsinline', '');
     el.addEventListener('loadedmetadata', () => {
-      if (Number.isFinite(el.duration) && el.duration > 1) {
+      if (el === this.musicEl && Number.isFinite(el.duration) && el.duration > 1) {
         this.audioDuration = el.duration;
         this.onDurationChange?.(el.duration);
       }
@@ -198,13 +224,22 @@ export class LiveAudioController {
 
     this.ensureContext();
 
-    if (t < opts.buttonPressTime - 0.1) {
+    const resetThreshold = Math.max(
+      0.1,
+      opts.buttonPressTime >= 0 ? opts.buttonPressTime - 0.1 : opts.needleDropTime - 0.1,
+    );
+    if (t < resetThreshold) {
       this.lastButtonFired = false;
       this.lastDropFired = false;
       this.lastLiftFired = false;
     }
 
-    if (!this.lastButtonFired && t >= opts.buttonPressTime && t < opts.buttonPressTime + 0.25) {
+    if (
+      opts.buttonPressTime >= 0 &&
+      !this.lastButtonFired &&
+      t >= opts.buttonPressTime &&
+      t < opts.buttonPressTime + 0.25
+    ) {
       this.lastButtonFired = true;
       this.triggerClick(620, 0.14);
     }
@@ -270,9 +305,7 @@ export class LiveAudioController {
 
   public dispose() {
     this.stopMusic();
-    this.musicEl = null;
-    this.musicSource = null;
-    this.musicGain = null;
+    this.releaseMusicElement();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;

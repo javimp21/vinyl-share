@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 export interface TrackResult {
   id: string;
   title: string;
@@ -1328,4 +1330,59 @@ export async function identifyTrackFromAudio(opts: {
     hintArtist,
     hintAlbum,
   };
+}
+
+const GENERIC_AUDIO_NAME_RE =
+  /^(nota\s*de\s*voz|voice|recording|audio|track|pista|grabacion|grabaci[oó]n|untitled|sin\s*titulo|clip|test|tmp|file)[\s_-]*\d*$/i;
+
+export async function buildIdentifiedTrackResponse(body: Record<string, unknown>): Promise<{
+  detectedTrack: (Omit<TrackResult, 'source'> & { source: 'itunes' | 'deezer' | 'local' }) | null;
+}> {
+  const filename = typeof body.filename === 'string' ? body.filename : '';
+  const durationSec =
+    typeof body.durationSec === 'number' && Number.isFinite(body.durationSec)
+      ? body.durationSec
+      : undefined;
+  const rawTags = body.tags && typeof body.tags === 'object' ? (body.tags as Record<string, unknown>) : {};
+  const tags = {
+    title: typeof rawTags.title === 'string' ? rawTags.title : undefined,
+    artist: typeof rawTags.artist === 'string' ? rawTags.artist : undefined,
+    album: typeof rawTags.album === 'string' ? rawTags.album : undefined,
+    year:
+      typeof rawTags.year === 'number' && Number.isFinite(rawTags.year)
+        ? rawTags.year
+        : undefined,
+  };
+
+  if (!filename.trim() && !tags.title) {
+    return { detectedTrack: null };
+  }
+
+  const identified = await identifyTrackFromAudio({ filename, tags, durationSec });
+  let detectedTrack: (Omit<TrackResult, 'source'> & { source: 'itunes' | 'deezer' | 'local' }) | null =
+    identified.track;
+
+  if (
+    !detectedTrack &&
+    identified.hintTitle &&
+    (Boolean(tags.title) || Boolean(identified.hintArtist) || !GENERIC_AUDIO_NAME_RE.test(identified.hintTitle))
+  ) {
+    const idHash = createHash('sha1')
+      .update(`${filename}|${identified.hintArtist || ''}|${identified.hintTitle}`)
+      .digest('hex')
+      .slice(0, 12);
+    detectedTrack = {
+      id: `local-${idHash}`,
+      title: identified.hintTitle,
+      artist: identified.hintArtist || '',
+      album: identified.hintAlbum || identified.hintTitle,
+      coverUrl: '',
+      previewUrl: '',
+      releaseYear: tags.year,
+      durationMs: durationSec ? Math.round(durationSec * 1000) : undefined,
+      source: 'local',
+    };
+  }
+
+  return { detectedTrack };
 }

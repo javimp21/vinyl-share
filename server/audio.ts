@@ -4,7 +4,30 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 
-export function isAllowedRemoteUrl(rawUrl: string): boolean {
+const IMAGE_HOST_SUFFIXES = [
+  'mzstatic.com',
+  'dzcdn.net',
+  'discogs.com',
+  'scdn.co',
+  'spotifycdn.com',
+  'ytimg.com',
+];
+
+const AUDIO_HOST_SUFFIXES = ['mzstatic.com', 'itunes.apple.com', 'dzcdn.net'];
+
+export type RemoteMediaKind = 'image' | 'audio';
+
+export class RemoteFetchError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RemoteFetchError';
+  }
+}
+
+export function isAllowedRemoteUrl(rawUrl: string, kind: RemoteMediaKind = 'audio'): boolean {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -14,25 +37,132 @@ export function isAllowedRemoteUrl(rawUrl: string): boolean {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return false;
   }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host === '0.0.0.0' ||
-    host.endsWith('.local') ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    host.startsWith('169.254.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-  ) {
+  if (parsed.username || parsed.password) {
     return false;
   }
-  return true;
+  if (parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443') {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const suffixes = kind === 'image' ? IMAGE_HOST_SUFFIXES : AUDIO_HOST_SUFFIXES;
+  return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+export interface AllowedRemoteResponse {
+  status: number;
+  contentType: string;
+  contentLength: string | null;
+  contentRange: string | null;
+  acceptRanges: string | null;
+  buffer: Buffer;
+}
+
+const IMAGE_MIME_RE = /^image\/(jpeg|jpg|png|webp|gif|avif)\b/i;
+const AUDIO_MIME_RE = /^(audio\/|video\/mp4\b|application\/octet-stream\b)/i;
+
+export async function fetchAllowedRemote(
+  rawUrl: string,
+  kind: RemoteMediaKind,
+  opts: { range?: string; maxBytes?: number; timeoutMs?: number } = {},
+): Promise<AllowedRemoteResponse> {
+  const maxBytes = opts.maxBytes ?? (kind === 'image' ? 12 * 1024 * 1024 : 15 * 1024 * 1024);
+  const timeoutMs = opts.timeoutMs ?? (kind === 'image' ? 10_000 : 15_000);
+  const mimeRe = kind === 'image' ? IMAGE_MIME_RE : AUDIO_MIME_RE;
+  const signal = AbortSignal.timeout(timeoutMs);
+
+  let currentUrl = rawUrl;
+  let upstream: Response | null = null;
+  for (let hop = 0; hop <= 4; hop++) {
+    if (!isAllowedRemoteUrl(currentUrl, kind)) {
+      throw new RemoteFetchError(400, `URL de ${kind === 'image' ? 'imagen' : 'audio'} no permitida.`);
+    }
+    const headers: Record<string, string> = {
+      'User-Agent': 'VinylShareATLP70XBT/1.0',
+    };
+    if (opts.range && kind === 'audio') {
+      headers.Range = opts.range;
+    }
+    upstream = await fetch(currentUrl, {
+      headers,
+      redirect: 'manual',
+      signal,
+    });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const loc = upstream.headers.get('location');
+      void upstream.body?.cancel().catch(() => {});
+      if (!loc || hop === 4) {
+        throw new RemoteFetchError(502, 'Demasiadas redirecciones.');
+      }
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    break;
+  }
+
+  if (!upstream) {
+    throw new RemoteFetchError(502, 'Sin respuesta del servidor remoto.');
+  }
+  if (!upstream.ok && upstream.status !== 206) {
+    void upstream.body?.cancel().catch(() => {});
+    throw new RemoteFetchError(upstream.status, 'Upstream fetch failed');
+  }
+
+  const contentType = upstream.headers.get('content-type') || '';
+  if (!mimeRe.test(contentType)) {
+    void upstream.body?.cancel().catch(() => {});
+    throw new RemoteFetchError(415, 'Tipo de contenido no permitido.');
+  }
+
+  const contentLengthHeader = upstream.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      void upstream.body?.cancel().catch(() => {});
+      throw new RemoteFetchError(413, 'El archivo remoto supera el límite permitido.');
+    }
+  }
+
+  let buffer: Buffer;
+  if (upstream.body) {
+    const reader = upstream.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          void reader.cancel().catch(() => {});
+          throw new RemoteFetchError(413, 'El archivo remoto supera el límite permitido.');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    buffer = Buffer.concat(chunks, total);
+  } else {
+    const arr = Buffer.from(await upstream.arrayBuffer());
+    if (arr.byteLength > maxBytes) {
+      throw new RemoteFetchError(413, 'El archivo remoto supera el límite permitido.');
+    }
+    buffer = arr;
+  }
+
+  return {
+    status: upstream.status,
+    contentType,
+    contentLength: contentLengthHeader,
+    contentRange: upstream.headers.get('content-range'),
+    acceptRanges: upstream.headers.get('accept-ranges'),
+    buffer,
+  };
 }
 
 export async function downloadPreviewAudio(url: string, cacheDir: string): Promise<string> {
-  if (!isAllowedRemoteUrl(url)) {
+  if (!isAllowedRemoteUrl(url, 'audio')) {
     throw new Error('URL de audio no permitida.');
   }
   await mkdir(cacheDir, { recursive: true });
@@ -43,22 +173,12 @@ export async function downloadPreviewAudio(url: string, cacheDir: string): Promi
     return target;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'VinylShareATLP70XBT/1.0' },
-    });
-    if (!res.ok) {
-      throw new Error(`No se pudo descargar el audio (HTTP ${res.status})`);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    await writeFile(target, buf);
-    return target;
-  } finally {
-    clearTimeout(timer);
-  }
+  const remote = await fetchAllowedRemote(url, 'audio', {
+    maxBytes: 15 * 1024 * 1024,
+    timeoutMs: 15_000,
+  });
+  await writeFile(target, remote.buffer);
+  return target;
 }
 
 export interface FoleyOptions {
@@ -117,12 +237,14 @@ export async function generateTurntableFoleyWav(
   const rand = seededRand(702419);
 
   // Subtle physical START button mechanical click
-  addClick(left, right, sampleRate, opts.buttonPressTime, 0.22, 620, rand);
-  addClick(left, right, sampleRate, opts.buttonPressTime + 0.065, 0.08, 420, rand);
+  if (opts.buttonPressTime >= 0) {
+    addClick(left, right, sampleRate, opts.buttonPressTime, 0.22, 620, rand);
+    addClick(left, right, sampleRate, opts.buttonPressTime + 0.065, 0.08, 420, rand);
+  }
 
-  // Gentle soft vinyl placement brush when disc touches felt mat (~2.55s)
+  // Gentle soft vinyl placement brush when disc touches felt mat (1.33s before START)
   if (opts.buttonPressTime > 2.8) {
-    const settleStart = Math.floor(2.52 * sampleRate);
+    const settleStart = Math.floor((opts.buttonPressTime - 1.33) * sampleRate);
     const settleLen = Math.floor(0.11 * sampleRate);
     let lp = 0;
     for (let i = 0; i < settleLen; i++) {

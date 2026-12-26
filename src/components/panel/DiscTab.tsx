@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Palette, Shuffle } from 'lucide-react';
 import type {
   CenterLabelMode,
@@ -108,6 +108,26 @@ export const DiscTab: React.FC<DiscTabProps> = ({
   const labelUrl = coverUrl ? proxiedImageUrl(coverUrl) : undefined;
   const isReal = vinylConfig.source !== 'cover' && vinylConfig.source !== 'manual';
 
+  // Throttle color-picker drags (~70ms trailing) so marble/swirl textures never stall the main thread
+  const pendingColorRef = useRef<Partial<VinylConfig>>({});
+  const colorTimerRef = useRef<number>(0);
+  const [colorDraft, setColorDraft] = useState<Partial<Record<'primaryColor' | 'secondaryColor' | 'accentColor', string>>>({});
+
+  useEffect(() => () => window.clearTimeout(colorTimerRef.current), []);
+
+  const handleColorPick = (key: 'primaryColor' | 'secondaryColor' | 'accentColor', value: string) => {
+    setColorDraft((prev) => ({ ...prev, [key]: value }));
+    pendingColorRef.current = { ...pendingColorRef.current, [key]: value, source: 'manual' };
+    if (colorTimerRef.current) return;
+    colorTimerRef.current = window.setTimeout(() => {
+      colorTimerRef.current = 0;
+      const patch = pendingColorRef.current;
+      pendingColorRef.current = {};
+      setColorDraft({});
+      onVinylConfigChange(patch);
+    }, 70);
+  };
+
   return (
     <>
       {(loadingVariants || variants.length > 0) && (
@@ -187,11 +207,11 @@ export const DiscTab: React.FC<DiscTabProps> = ({
         <div className="swatches">
           {COLORS.map(([key, name]) => (
             <label key={key} className="swatch">
-              <span style={{ background: vinylConfig[key] }}>
+              <span style={{ background: colorDraft[key] ?? vinylConfig[key] }}>
                 <input
                   type="color"
-                  value={vinylConfig[key]}
-                  onChange={(e) => onVinylConfigChange({ [key]: e.target.value, source: 'manual' })}
+                  value={colorDraft[key] ?? vinylConfig[key]}
+                  onChange={(e) => handleColorPick(key, e.target.value)}
                 />
               </span>
               {name}

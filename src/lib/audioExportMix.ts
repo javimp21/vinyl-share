@@ -54,8 +54,10 @@ function generateFoleyChannels(
   const rand = seededRand(702419);
 
   // Subtle physical START button mechanical click
-  addClick(left, right, sampleRate, opts.buttonPressTime, 0.22, 620, rand);
-  addClick(left, right, sampleRate, opts.buttonPressTime + 0.065, 0.08, 420, rand);
+  if (opts.buttonPressTime >= 0) {
+    addClick(left, right, sampleRate, opts.buttonPressTime, 0.22, 620, rand);
+    addClick(left, right, sampleRate, opts.buttonPressTime + 0.065, 0.08, 420, rand);
+  }
 
   // Gentle soft vinyl placement brush when disc touches felt mat (1.33s before START)
   if (opts.buttonPressTime > 2.8) {
@@ -171,7 +173,7 @@ export async function renderMixedStereoAudio(
       .webkitOfflineAudioContext;
 
   const decodeCtx = new OfflineAC(2, 1, sampleRate);
-  const decoded = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+  const decoded = await decodeCtx.decodeAudioData(arrayBuf);
 
   const realDur = decoded.duration;
   const startSec = Math.min(Math.max(0, opts.audioStartOffset), Math.max(0, realDur - 1.0));

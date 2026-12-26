@@ -22,24 +22,91 @@ export const playerUrl = (videoId: string) =>
 export const searchUrl = (song: string) =>
   `https://www.youtube.com/results?${new URLSearchParams({ search_query: song })}`;
 
-const words = (text: string) =>
+const normalizeText = (text: string) =>
   text
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+    .toLowerCase();
 
-/** The search also returns lookalikes, so the video has to name the song and the artist. The artist's own channel goes first. */
+const words = (text: string) => {
+  const clean = normalizeText(text).replace(/['’`]/g, '');
+  const tokens = clean.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // Handle acronyms like AC/DC -> also emit joined "acdc"
+  const slashMatch = clean.match(/\b([a-z0-9]{1,2})\/([a-z0-9]{1,2})\b/gi);
+  if (slashMatch) {
+    for (const m of slashMatch) tokens.push(m.replace(/\//g, ''));
+  }
+  return tokens;
+};
+
+const UNWANTED_MODIFIERS = [
+  'cover',
+  'karaoke',
+  'instrumental',
+  'live',
+  'directo',
+  'en vivo',
+  'slowed',
+  'reverb',
+  'nightcore',
+  '8d',
+  'tutorial',
+  'reaction',
+  'reaccion',
+  'remix',
+  'sped up',
+  '#shorts',
+];
+
+const hasPhrase = (haystack: string, phrase: string) => {
+  if (phrase.startsWith('#')) return haystack.includes(phrase);
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, 'u').test(haystack);
+};
+
+/** The search also returns lookalikes, so score matching videos and prefer official/clean audio. */
 export function pickSongVideo(videos: SongVideo[], title: string, artist: string): SongVideo | undefined {
   const has = (text: string, wanted: string[]) => {
+    if (!wanted.length) return true;
     const found = new Set(words(text));
     return wanted.every((word) => found.has(word));
   };
   const name = title.replace(/[([].*?[)\]]/g, ' ').split(' - ')[0].trim() || title;
-  const singer = words(artist.split(/,|&/)[0]);
-  const matches = videos.filter((v) => has(`${v.title} ${v.channel}`, [...words(name), ...singer]));
-  return matches.find((v) => has(v.channel, singer)) ?? matches[0];
+  const titleWords = words(name);
+  const cleanArtist = artist.replace(/\s*\b(feat|ft)\.?\s.*/i, '').trim() || artist;
+  const fullArtistWords = words(cleanArtist);
+  const firstArtistWords = words(cleanArtist.split(/,|&/)[0] || cleanArtist);
+
+  const reqTitleNorm = normalizeText(title);
+
+  const matches = videos.filter((v) => {
+    const combined = `${v.title} ${v.channel}`;
+    return has(combined, titleWords) && (has(combined, fullArtistWords) || has(combined, firstArtistWords));
+  });
+  if (!matches.length) return undefined;
+
+  let best: SongVideo | undefined;
+  let bestScore = -Infinity;
+  for (const v of matches) {
+    const vTitleNorm = normalizeText(v.title);
+    let score = 0;
+    if (/ - Topic$/i.test(v.channel) || /VEVO$/i.test(v.channel) || has(v.channel, firstArtistWords)) {
+      score += 30;
+    }
+    if (/official\s+audio|audio\s+oficial/i.test(vTitleNorm)) {
+      score += 15;
+    }
+    for (const mod of UNWANTED_MODIFIERS) {
+      if (hasPhrase(vTitleNorm, mod) && !hasPhrase(reqTitleNorm, mod)) {
+        score -= 40;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+  return best;
 }
 
 export const thumbnailUrl = (videoId: string) => `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
@@ -70,12 +137,19 @@ export function trackFromVideo({ id, title, channel }: SongVideo): TrackResult {
 }
 
 export async function searchSongVideos(query: string): Promise<SongVideo[]> {
-  // Lower case, so the same song written in two ways costs a single search
-  const res = await fetch(`/api/youtube?${new URLSearchParams({ q: query.toLowerCase() })}`);
+  // Normalize so accents, spacing, and casing share one cached search
+  const normalized = query
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/\s+/g, ' ');
+  const res = await fetch(`/api/youtube?${new URLSearchParams({ q: normalized })}`);
   if (!res.ok) throw new Error('search');
   return ((await res.json()) as { videos: SongVideo[] }).videos;
 }
 
+export const ENDED = 0;
 export const PLAYING = 1;
 export const PAUSED = 2;
 export const BUFFERING = 3;
@@ -88,6 +162,7 @@ export interface YoutubePlayer {
   playVideo(): void;
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
+  destroy(): void;
 }
 
 interface YoutubeApi {
@@ -107,6 +182,7 @@ declare global {
 let api: Promise<YoutubeApi> | null = null;
 
 export function loadYoutube(): Promise<YoutubeApi> {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
   api ??= new Promise<YoutubeApi>((resolve, reject) => {
     window.onYouTubeIframeAPIReady = () => resolve(window.YT!);
     const script = document.createElement('script');

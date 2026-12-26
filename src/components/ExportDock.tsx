@@ -1,17 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Share, X } from 'lucide-react';
+import { Check, Download, Link2, Share, X } from 'lucide-react';
 import type { ExportProgress } from '../types';
 
 interface ExportDockProps {
   progress: ExportProgress;
+  hasAudio: boolean;
+  onGoToVideo?: () => void;
+  onCopyLink?: () => Promise<boolean>;
   onExport: () => void;
   onCancel: () => void;
 }
 
 /** The one action that is always in reach: create the video, watch it render, take it away. */
-export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCancel }) => {
+export const ExportDock: React.FC<ExportDockProps> = ({
+  progress,
+  hasAudio,
+  onGoToVideo,
+  onCopyLink,
+  onExport,
+  onCancel,
+}) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [shareError, setShareError] = useState(false);
+  const [copied, setCopied] = useState(false);
   const { status, url, blob } = progress;
   const filename = progress.filename || 'vinyl-share.mp4';
   const busy = status === 'preparing' || status === 'rendering' || status === 'encoding';
@@ -38,11 +49,30 @@ export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCa
     }
   };
 
+  const handleCopy = async () => {
+    if (!onCopyLink) return;
+    const ok = await onCopyLink();
+    if (!ok) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
     <div className="dock">
       {status === 'error' && !cancelled && (
         <p className="error" role="alert">
           {progress.message}
+        </p>
+      )}
+
+      {!hasAudio && !busy && (
+        <p className="dock-note">
+          Saldrá solo con sonido de aguja.{' '}
+          {onGoToVideo && (
+            <button type="button" className="link" onClick={onGoToVideo}>
+              Sube tu audio en Vídeo
+            </button>
+          )}
         </p>
       )}
 
@@ -56,8 +86,14 @@ export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCa
             aria-valuemin={0}
             aria-valuemax={100}
           >
-            <i style={{ transform: `scaleX(${pct / 100})` }} />
-            <span>
+            <span className="progress-base" aria-hidden="true">
+              Creando el vídeo <b>{pct} %</b>
+            </span>
+            <span
+              className="progress-fill"
+              style={{ clipPath: `inset(0 ${100 - pct}% 0 0)` }}
+              aria-hidden="true"
+            >
               Creando el vídeo <b>{pct} %</b>
             </span>
           </div>
@@ -71,11 +107,19 @@ export const ExportDock: React.FC<ExportDockProps> = ({ progress, onExport, onCa
         </button>
       )}
 
-      {status === 'done' && url && (
-        <button type="button" className="link" onClick={() => dialogRef.current?.showModal()}>
-          Ver el último vídeo
-        </button>
-      )}
+      <div className="dock-links">
+        {onCopyLink && (
+          <button type="button" className="link" onClick={() => void handleCopy()}>
+            {copied ? <Check size={14} aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
+            {copied ? 'Enlace copiado' : 'Copiar enlace'}
+          </button>
+        )}
+        {status === 'done' && url && (
+          <button type="button" className="link" onClick={() => dialogRef.current?.showModal()}>
+            Ver el último vídeo
+          </button>
+        )}
+      </div>
 
       <dialog
         ref={dialogRef}

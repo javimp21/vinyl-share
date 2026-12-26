@@ -124,7 +124,7 @@ export interface VinylConfig {
 export type HandStyle = 'natural' | 'white-gloves' | 'black-gloves';
 export type EnvironmentStyle = 'color' | 'desk' | 'studio';
 export type CameraMode = 'dynamic' | 'fixed';
-export type AspectPreset = 'square' | 'portrait';
+export type AspectPreset = 'square' | 'portrait' | 'story';
 export type CenterLabelMode = 'real' | 'cover' | 'black' | 'white';
 
 export type VideoQuality = 'light' | 'high' | 'max';
@@ -139,11 +139,13 @@ export interface SceneConfig {
   showCaption: boolean;
   showSleeve: boolean;
   centerLabelMode: CenterLabelMode;
+  fastIntro: boolean;
 }
 
 export interface TimelineConfig {
   playDuration: number;
   fps: number;
+  fastIntro?: boolean;
 }
 
 export interface TimelineMarkers {

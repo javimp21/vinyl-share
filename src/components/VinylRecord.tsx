@@ -28,6 +28,9 @@ interface VinylRecordProps {
 
 const LABEL_RADIUS = 0.50;
 const SPINDLE_HOLE_RADIUS = 0.044;
+const IS_MOBILE =
+  typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+const DISC_TEX_SIZE = IS_MOBILE ? 1024 : 2048;
 
 export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
   ({ config, coverUrl, centerLabelMode, realDiscPhotoUrl, realLabelCrop }, ref) => {
@@ -47,7 +50,7 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
     }));
 
     // Static groove bump/roughness/anisotropy textures created once
-    const grooveMaps = useMemo(() => createVinylGrooveBumpAndRoughness(), []);
+    const grooveMaps = useMemo(() => createVinylGrooveBumpAndRoughness(DISC_TEX_SIZE), []);
 
     useEffect(() => {
       grooveMaps.bumpMap.needsUpdate = true;
@@ -106,12 +109,18 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       return { discGeo, labelGeo };
     }, []);
 
-    // Persistent 2048x2048 vinyl albedo canvas+texture created synchronously on frame 0
-    const discMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
+    useEffect(() => {
+      return () => {
+        geometries.discGeo.dispose();
+        geometries.labelGeo.dispose();
+      };
+    }, [geometries]);
+
+    // Persistent vinyl albedo canvas+texture created synchronously on frame 0
     const { albedoCanvas, albedoTex } = useMemo(() => {
       const canvas = document.createElement('canvas');
-      canvas.width = 2048;
-      canvas.height = 2048;
+      canvas.width = DISC_TEX_SIZE;
+      canvas.height = DISC_TEX_SIZE;
       drawProceduralVinylAlbedoSync(canvas, {
         pattern: 'black',
         primaryColor: '#191b20',
@@ -140,9 +149,6 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       void drawVinylAlbedoToCanvas(albedoCanvas, config, () => alive).then(() => {
         if (!alive) return;
         albedoTex.needsUpdate = true;
-        if (discMatRef.current) {
-          discMatRef.current.needsUpdate = true;
-        }
       });
       albedoTex.needsUpdate = true;
       return () => {
@@ -164,7 +170,6 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
 
     // Persistent 1024x1024 center label canvas+texture created synchronously on frame 0
     // so Three.js always compiles the material with #define USE_MAP!
-    const labelMatRef = useRef<THREE.MeshStandardMaterial>(null);
     const { labelCanvas, labelTex } = useMemo(() => {
       const canvas = document.createElement('canvas');
       canvas.width = 1024;
@@ -197,9 +202,6 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
       void drawCenterLabelToCanvas(labelCanvas, params, () => alive).then(() => {
         if (!alive) return;
         labelTex.needsUpdate = true;
-        if (labelMatRef.current) {
-          labelMatRef.current.needsUpdate = true;
-        }
       });
       labelTex.needsUpdate = true;
       return () => {
@@ -225,7 +227,6 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
           {/* Main LP grooved disc */}
           <mesh geometry={geometries.discGeo} castShadow receiveShadow>
             <meshPhysicalMaterial
-              ref={discMatRef}
               map={albedoTex}
               bumpMap={grooveMaps.bumpMap}
               bumpScale={0.6}
@@ -248,7 +249,6 @@ export const VinylRecord = forwardRef<VinylRecordHandle, VinylRecordProps>(
             receiveShadow
           >
             <meshStandardMaterial
-              ref={labelMatRef}
               map={labelTex}
               color="#ffffff"
               roughness={0.78}

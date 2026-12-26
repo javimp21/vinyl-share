@@ -19,6 +19,7 @@ export interface RunExportOptions {
   quality: VideoQuality;
   playDuration: number;
   audioStartOffset: number;
+  fastIntro?: boolean;
   fps?: number;
   useLocalFfmpegFallback?: boolean;
   onProgress: (p: ExportProgress) => void;
@@ -53,10 +54,10 @@ async function pickSupportedVideoConfig(
   fps: number,
   bitrate: number,
 ): Promise<VideoEncoderConfig | null> {
-  // 1440x1800 does not fit in level 4
+  // 1440x1800 and 1440x2560 exceed level 4 / 5.0
   const codecs =
-    width > 1080
-      ? ['avc1.640032', 'avc1.4d0032', 'avc1.640033']
+    width > 1080 || height > 1920
+      ? ['avc1.640033', 'avc1.640034', 'avc1.640032', 'avc1.4d0032']
       : ['avc1.640028', 'avc1.4d0028', 'avc1.420028', 'avc1.64002a', 'avc1.4d002a'];
   const hwPrefs: HardwareAcceleration[] = ['prefer-hardware', 'no-preference'];
 
@@ -127,11 +128,16 @@ async function waitQueueBelow(
   getSize: () => number,
   maxSize: number,
   abortSignal?: AbortSignal,
+  getError?: () => Error | null,
+  isClosed?: () => boolean,
 ): Promise<void> {
   while (getSize() > maxSize) {
     if (abortSignal?.aborted) {
       throw new Error('Exportación cancelada.');
     }
+    const err = getError?.();
+    if (err) throw err;
+    if (isClosed?.()) break;
     await new Promise((r) => window.setTimeout(r, 4));
   }
 }
@@ -140,7 +146,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
   const fps = opts.fps ?? 30;
   const { width, height } = exportSize(opts.aspect, opts.quality);
   const sampleRate = SAMPLE_RATE;
-  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
+  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps, fastIntro: opts.fastIntro });
   const totalFrames = Math.ceil(markers.totalDuration * fps);
   const filename = makeExportFilename(opts.track);
 
@@ -243,7 +249,13 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
       videoEncoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
       frame.close();
 
-      await waitQueueBelow(() => videoEncoder!.encodeQueueSize, 4, opts.abortSignal);
+      await waitQueueBelow(
+        () => videoEncoder!.encodeQueueSize,
+        4,
+        opts.abortSignal,
+        () => encoderError,
+        () => !videoEncoder || videoEncoder.state === 'closed',
+      );
 
       if (i % 3 === 0 || i === totalFrames - 1) {
         opts.onProgress({
@@ -287,7 +299,13 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
       audioEncoder.encode(audioData);
       audioData.close();
 
-      await waitQueueBelow(() => audioEncoder!.encodeQueueSize, 8, opts.abortSignal);
+      await waitQueueBelow(
+        () => audioEncoder!.encodeQueueSize,
+        8,
+        opts.abortSignal,
+        () => encoderError,
+        () => !audioEncoder || audioEncoder.state === 'closed',
+      );
     }
 
     await videoEncoder.flush();
@@ -336,7 +354,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
 async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
   const fps = opts.fps ?? 30;
   const { width, height } = exportSize(opts.aspect, opts.quality);
-  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
+  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps, fastIntro: opts.fastIntro });
   const totalFrames = Math.ceil(markers.totalDuration * fps);
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -491,7 +509,7 @@ async function runLocalFfmpegWsExport(opts: RunExportOptions): Promise<void> {
 
 export async function runDeterministicMp4Export(opts: RunExportOptions): Promise<void> {
   const fps = opts.fps ?? 30;
-  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps });
+  const markers = getTimelineMarkers({ playDuration: opts.playDuration, fps, fastIntro: opts.fastIntro });
   const totalFrames = Math.ceil(markers.totalDuration * fps);
 
   try {

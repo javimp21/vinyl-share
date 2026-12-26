@@ -18,8 +18,11 @@ export interface FloodView {
 }
 
 export interface RoomSetHandle {
-  setLight: (lit: number, view: FloodView) => void;
+  setLight: (lit: number, view: FloodView, exporting?: boolean) => void;
 }
+
+const IS_MOBILE =
+  typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
 interface RoomSetProps {
   environment: EnvironmentStyle;
@@ -273,14 +276,30 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const textures = useMemo(
-      () => ({
-        contact: createContactShadowTexture(),
-        oak: createOakTexture(),
-        grille: createGrilleTexture(),
-      }),
-      [],
+    const isDesk = environment === 'desk';
+    const sleeveZ = dustCoverOpen ? -3.75 : -2.15;
+
+    const contactTexture = useMemo(() => createContactShadowTexture(), []);
+    const deskTextures = useMemo(
+      () => (isDesk ? { oak: createOakTexture(), grille: createGrilleTexture() } : null),
+      [isDesk],
     );
+
+    useEffect(() => {
+      return () => {
+        backdrop.geometry.dispose();
+        backdrop.material.dispose();
+        contactTexture.dispose();
+      };
+    }, [backdrop, contactTexture]);
+
+    useEffect(() => {
+      if (!deskTextures) return;
+      return () => {
+        deskTextures.oak.dispose();
+        deskTextures.grille.dispose();
+      };
+    }, [deskTextures]);
 
     const colors = useMemo(
       () => ({ room: new THREE.Color(theme.room), shadow: new THREE.Color(theme.shadow) }),
@@ -306,16 +325,18 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
     useImperativeHandle(
       ref,
       () => ({
-        setLight: (lit, view) => {
+        setLight: (lit, view, exporting) => {
           const u = backdrop.material.uniforms;
           u.uLit.value = lit;
           u.uCenter.value.copy(view.center);
           u.uUnit.value = view.unit;
           u.uAspect.value = view.aspect;
           u.uSquash.value = view.squash;
-          u.uSwap.value = swapStartRef.current
-            ? Math.min(1, (performance.now() - swapStartRef.current) / 900)
-            : 1;
+          u.uSwap.value = exporting
+            ? 1
+            : swapStartRef.current
+              ? Math.min(1, (performance.now() - swapStartRef.current) / 900)
+              : 1;
 
           const level = lit * lit * (3 - 2 * lit);
           const day = environment === 'desk';
@@ -335,9 +356,6 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
       [backdrop, colors, environment],
     );
 
-    const isDesk = environment === 'desk';
-    const sleeveZ = dustCoverOpen ? -3.75 : -2.15;
-
     return (
       <>
         <mesh
@@ -354,7 +372,7 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
           position={[-4.4, 8.6, 5.2]}
           color="#fff8ee"
           castShadow
-          shadow-mapSize={[2048, 2048]}
+          shadow-mapSize={IS_MOBILE ? [1024, 1024] : [2048, 2048]}
           shadow-camera-near={1}
           shadow-camera-far={24}
           shadow-camera-left={-7}
@@ -368,7 +386,7 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
         <directionalLight position={[2.6, 5.4, -7.5]} intensity={1.5} color="#ffffff" />
         <directionalLight ref={bounceRef} position={[6, 2.2, 1.5]} color={theme.room} />
 
-        {isDesk ? (
+        {isDesk && deskTextures ? (
           <group>
             <mesh position={[0, -0.05, 2]} receiveShadow>
               <boxGeometry args={[40, 0.1, 14]} />
@@ -382,11 +400,11 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
               <group key={side} position={[side * 3.75, 0, -1.9]} rotation={[0, side * -0.16, 0]}>
                 <mesh position={[0, 1.45, 0]} castShadow receiveShadow>
                   <boxGeometry args={[1.7, 2.9, 1.9]} />
-                  <meshStandardMaterial map={textures.oak} roughness={0.6} />
+                  <meshStandardMaterial map={deskTextures.oak} roughness={0.6} />
                 </mesh>
                 <mesh position={[0, 1.45, 0.97]} castShadow>
                   <boxGeometry args={[1.56, 2.76, 0.06]} />
-                  <meshStandardMaterial map={textures.grille} roughness={0.95} />
+                  <meshStandardMaterial map={deskTextures.grille} roughness={0.95} />
                 </mesh>
               </group>
             ))}
@@ -401,7 +419,7 @@ export const RoomSet = forwardRef<RoomSetHandle, RoomSetProps>(
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0.02]} renderOrder={1}>
           <planeGeometry args={[4.9, 4.2]} />
           <meshBasicMaterial
-            map={textures.contact}
+            map={contactTexture}
             color={isDesk ? '#2a2520' : colors.shadow}
             transparent
             opacity={0.62}

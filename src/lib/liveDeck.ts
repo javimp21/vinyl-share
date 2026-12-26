@@ -53,6 +53,8 @@ interface DeckPlayback {
   playing: boolean;
   positionSec: number;
   durationSec: number;
+  trackIndex?: number;
+  trackCount?: number;
 }
 
 type DiscState = 'on' | 'leaving' | 'away' | 'arriving';
@@ -128,8 +130,14 @@ export class LiveDeck {
   private moveArm(dt: number): void {
     const playing = Boolean(this.playback?.playing);
     const overRecord = Boolean(this.playback) && this.disc === 'on' && !this.nextDisc;
+    const trackProgress = this.progress();
+    const { trackIndex, trackCount } = this.playback ?? {};
+    const grooveProgress =
+      trackCount && trackCount > 1 && trackIndex !== undefined
+        ? (Math.max(0, Math.min(trackCount - 1, trackIndex)) + trackProgress) / trackCount
+        : trackProgress;
     const target = overRecord
-      ? ARM_YAW_LEAD_IN + (ARM_YAW_INNER - ARM_YAW_LEAD_IN) * this.progress()
+      ? ARM_YAW_LEAD_IN + (ARM_YAW_INNER - ARM_YAW_LEAD_IN) * grooveProgress
       : ARM_YAW_REST;
     const gap = Math.abs(target - this.armYaw);
     const travelling = gap > 0.012;

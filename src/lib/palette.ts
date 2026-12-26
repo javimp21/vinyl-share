@@ -86,10 +86,11 @@ export function proxiedImageUrl(rawUrl: string): string {
   return `/api/image?url=${encodeURIComponent(rawUrl)}`;
 }
 
-/** Covers are square, but YouTube's pictures are 16:9 with black bars above and below: only the middle is used */
+/** Covers are square; YouTube's 4:3 hqdefault thumbnails have black bars above and below, so only crop those to 16:9 height */
 export function drawSquareCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, size: number): void {
   const { naturalWidth: w, naturalHeight: h } = img;
-  const side = w > h ? Math.min(h, (w * 9) / 16) : w;
+  const isLetterboxed4x3 = w > 0 && h > 0 && Math.abs(w / h - 4 / 3) < 0.08;
+  const side = isLetterboxed4x3 ? Math.min(h, (w * 9) / 16) : Math.min(w, h);
   ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
 }
 

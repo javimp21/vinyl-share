@@ -144,6 +144,16 @@ a {
   color: #17140f;
 }
 
+[data-env='desk'] :is(.tv, .full) {
+  --room: #e6e1d7;
+  --surface: rgb(23 20 15 / 0.12);
+  --ink: #17140f;
+  --ink-2: rgb(23 20 15 / 0.72);
+  --line: rgb(23 20 15 / 0.22);
+  --track: rgb(23 20 15 / 0.22);
+  color: var(--ink);
+}
+
 .frame-area {
   display: grid;
   place-items: center;
@@ -161,6 +171,11 @@ a {
 .frame.portrait {
   aspect-ratio: 4 / 5;
   width: min(100cqw, 80cqh);
+}
+
+.frame.story {
+  aspect-ratio: 9 / 16;
+  width: min(100cqw, 56.25cqh);
 }
 
 .frame i {
@@ -598,18 +613,20 @@ a {
 
 .formats {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .formats button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  min-height: 60px;
+  gap: 8px;
+  min-height: 56px;
+  padding-inline: 8px;
   border-radius: var(--r);
   background: var(--surface);
+  font-size: 14px;
   font-weight: 650;
 }
 
@@ -619,20 +636,37 @@ a {
 }
 
 .formats i {
-  width: 24px;
+  flex: none;
+  width: 20px;
   aspect-ratio: 1;
-  border: 2.5px solid currentColor;
-  border-radius: 4px;
+  border: 2px solid currentColor;
+  border-radius: 3px;
 }
 
 .formats i.portrait {
   aspect-ratio: 4 / 5;
 }
 
+.formats i.story {
+  width: 14px;
+  aspect-ratio: 9 / 16;
+}
+
 .formats small {
-  font-size: 14px;
+  display: block;
+  font-size: 12px;
   font-weight: 500;
   opacity: 0.8;
+}
+
+.waveform {
+  display: block;
+  width: 100%;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: ew-resize;
+  touch-action: none;
 }
 
 /* ---------- Records ---------- */
@@ -1079,11 +1113,33 @@ input::placeholder {
 
 /* ---------- Create ---------- */
 
+.album-play {
+  align-self: flex-start;
+  margin-block: 4px 10px;
+}
+
 .dock {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-top: 4px;
+}
+
+.dock-note {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.dock-note .link {
+  min-height: 0;
+  font-size: inherit;
+}
+
+.dock-links {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
 }
 
 .dock-progress {
@@ -1103,21 +1159,27 @@ input::placeholder {
   background: var(--surface);
   font-size: 17px;
   font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
-.progress i {
+.progress-base,
+.progress-fill {
+  display: grid;
+  place-items: center;
   position: absolute;
   inset: 0;
-  background: var(--ink);
-  transform-origin: left;
-  transition: transform 0.2s linear;
+  grid-auto-flow: column;
+  gap: 6px;
 }
 
-.progress span {
-  position: relative;
-  color: #fff;
-  mix-blend-mode: difference;
-  font-variant-numeric: tabular-nums;
+.progress-base {
+  color: var(--ink);
+}
+
+.progress-fill {
+  background: var(--ink);
+  color: var(--room);
+  transition: clip-path 0.2s linear;
 }
 
 .result {
@@ -1325,6 +1387,7 @@ input::placeholder {
   align-content: center;
   gap: 12px;
   min-width: 0;
+  overflow-y: auto;
 }
 
 .full-song h1 {
@@ -1358,6 +1421,13 @@ input::placeholder {
   pointer-events: none;
 }
 
+.full-player iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 /* The tap on our play button goes through to the middle of the player, away from its links.
    Only a rectangle: Chromium loses the taps on a transparent iframe with a round clip */
 .full-player[data-state='tap'] {
@@ -1373,6 +1443,20 @@ input::placeholder {
   aspect-ratio: 16 / 9;
   opacity: 1;
   pointer-events: auto;
+}
+
+.full[data-clean] .tv-song {
+  animation: none;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+.full[data-clean][data-awake] .tv-song {
+  opacity: 1;
+}
+
+.full-replay {
+  cursor: pointer;
 }
 
 /* As big as the part of the player that takes the tap */
@@ -1479,6 +1563,10 @@ input::placeholder {
   .full {
     grid-template: minmax(0, 1fr) / minmax(0, 1fr) max(356px, 34vw);
     gap: 24px;
+  }
+
+  .full[data-video] {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) clamp(356px, 38vw, 560px);
   }
 }
 
@@ -1690,5 +1778,10 @@ input::placeholder {
   *::before,
   *::after {
     transition-duration: 0.01ms !important;
+  }
+
+  *:not(.spin) {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }

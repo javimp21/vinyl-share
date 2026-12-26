@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useImperativeHandle, forwardRef } from 'react';
+import React, { useEffect, useMemo, useRef, useImperativeHandle, forwardRef } from 'react';
 import * as THREE from 'three';
 import { RoundedBox } from '@react-three/drei';
 import {
@@ -283,6 +283,24 @@ export const ATLP70XBT = forwardRef<TurntableRigHandle, ATLP70XBTProps>(
         frontModel: createFrontBadgeTexture('AT-LP70XBT'),
       };
     }, []);
+
+    useEffect(() => {
+      return () => {
+        assets.upperPlinthGeo.dispose();
+        assets.lowerSkirtGeo.dispose();
+        assets.platterGeo.dispose();
+        assets.armTubeGeo.dispose();
+        assets.plinthGrain.dispose();
+        assets.slipmatTex.dispose();
+        assets.speedLegend.dispose();
+        assets.rpmLegend.dispose();
+        assets.stopLegend.dispose();
+        assets.startLegend.dispose();
+        assets.btIcon.dispose();
+        assets.frontLogo.dispose();
+        assets.frontModel.dispose();
+      };
+    }, [assets]);
 
     // Rest stand position calculated cleanly from ARM_YAW_REST
     const restDist = 0.96;

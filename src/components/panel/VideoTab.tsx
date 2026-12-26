@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { FileAudio, X } from 'lucide-react';
 import type { AspectPreset, SceneConfig, VideoQuality } from '../../types';
 import { estimateSizeMb, VIDEO_QUALITIES } from '../../lib/videoQuality';
+import { WaveformPicker } from '../WaveformPicker';
 import { Slider, Spinner, Switch } from './controls';
 
 export interface VideoTabProps {
@@ -10,6 +11,8 @@ export interface VideoTabProps {
   playDuration: number;
   onPlayDurationChange: (sec: number) => void;
   totalDuration: number;
+  audioUrl: string;
+  audioDurationSec: number;
   audioStartOffset: number;
   maxAudioStartOffset: number;
   onAudioStartOffsetChange: (sec: number) => void;
@@ -33,6 +36,8 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   playDuration,
   onPlayDurationChange,
   totalDuration,
+  audioUrl,
+  audioDurationSec,
   audioStartOffset,
   maxAudioStartOffset,
   onAudioStartOffsetChange,
@@ -54,7 +59,8 @@ export const VideoTab: React.FC<VideoTabProps> = ({
           {(
             [
               ['square', 'Cuadrado', '1:1'],
-              ['portrait', 'Vertical', '4:5'],
+              ['portrait', 'Feed', '4:5'],
+              ['story', 'Reels', '9:16'],
             ] as Array<[AspectPreset, string, string]>
           ).map(([val, name, ratio]) => (
             <button
@@ -98,6 +104,11 @@ export const VideoTab: React.FC<VideoTabProps> = ({
 
       <div className="switches">
         <Switch
+          label="Entrada rápida (2 s de aguja)"
+          checked={sceneConfig.fastIntro}
+          onChange={(fastIntro) => onSceneConfigChange({ fastIntro })}
+        />
+        <Switch
           label="Canción y artista en el vídeo"
           checked={sceneConfig.showCaption}
           onChange={(showCaption) => onSceneConfigChange({ showCaption })}
@@ -112,12 +123,22 @@ export const VideoTab: React.FC<VideoTabProps> = ({
         display={`${playDuration} s de ${Math.round(totalDuration)} s de vídeo`}
         onChange={onPlayDurationChange}
       />
+      {audioUrl && (
+        <WaveformPicker
+          audioUrl={audioUrl}
+          durationSec={audioDurationSec}
+          playDuration={playDuration}
+          startOffset={Math.min(audioStartOffset, maxAudioStartOffset)}
+          maxStartOffset={maxAudioStartOffset}
+          onStartOffsetChange={onAudioStartOffsetChange}
+        />
+      )}
       <Slider
         label="Empieza en"
         value={Math.min(audioStartOffset, maxAudioStartOffset)}
         min={0}
-        max={maxAudioStartOffset}
-        display={formatClock(audioStartOffset)}
+        max={audioUrl ? maxAudioStartOffset : 0}
+        display={audioUrl ? formatClock(audioStartOffset) : 'Sin audio'}
         onChange={onAudioStartOffsetChange}
       />
 

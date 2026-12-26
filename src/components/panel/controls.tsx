@@ -104,67 +104,66 @@ interface DiscButtonProps {
 }
 
 /** A tiny record painted with the same code as the 3D one: what you see is what gets pressed. */
-export const DiscButton: React.FC<DiscButtonProps> = ({
-  look,
-  photoUrl,
-  labelUrl,
-  name,
-  detail,
-  selected,
-  busy,
-  onClick,
-}) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { pattern, primaryColor, secondaryColor, accentColor, translucent, seed } = look;
+export const DiscButton: React.FC<DiscButtonProps> = React.memo(
+  ({ look, photoUrl, labelUrl, name, detail, selected, busy, onClick }) => {
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const { pattern, primaryColor, secondaryColor, accentColor, translucent, seed } = look;
+    const isBlack = pattern === 'black';
+    const effPrimary = isBlack ? '#151618' : primaryColor;
+    const effSecondary = isBlack ? '#23262b' : secondaryColor;
+    const effAccent = isBlack ? '#0d0e10' : accentColor;
 
-  useEffect(() => {
-    if (!canvasRef.current || photoUrl) return;
-    drawProceduralVinylAlbedoSync(canvasRef.current, {
-      pattern,
-      primaryColor,
-      secondaryColor,
-      accentColor,
-      translucent,
-      seed,
-      source: 'cover',
-    });
-  }, [photoUrl, pattern, primaryColor, secondaryColor, accentColor, translucent, seed]);
+    useEffect(() => {
+      if (!canvasRef.current || photoUrl) return;
+      drawProceduralVinylAlbedoSync(canvasRef.current, {
+        pattern,
+        primaryColor: effPrimary,
+        secondaryColor: effSecondary,
+        accentColor: effAccent,
+        translucent,
+        seed,
+        source: 'cover',
+      });
+    }, [photoUrl, pattern, effPrimary, effSecondary, effAccent, translucent, seed]);
 
-  return (
-    <button
-      type="button"
-      className="disc"
-      aria-pressed={selected}
-      aria-busy={busy}
-      onClick={onClick}
-      title={detail ? `${name}, ${detail}` : name}
-    >
-      <span className="disc-face">
-        {photoUrl ? (
-          <img src={photoUrl} alt="" loading="lazy" />
-        ) : (
-          <>
-            <canvas
-              ref={canvasRef}
-              width={144}
-              height={144}
-              aria-hidden="true"
-              style={pattern === 'translucent' ? { opacity: 0.72 } : undefined}
-            />
-            <span
-              className="disc-label"
-              style={labelUrl ? { backgroundImage: `url("${labelUrl}")` } : undefined}
-            />
-          </>
-        )}
-        {busy && (
-          <span className="disc-busy">
-            <Spinner size={20} />
-          </span>
-        )}
-      </span>
-      <span className="disc-name">{name}</span>
-      {detail && <span className="disc-detail">{detail}</span>}
-    </button>
-  );
-};
+    return (
+      <button
+        type="button"
+        className="disc"
+        aria-pressed={selected}
+        aria-busy={busy}
+        onClick={onClick}
+        title={detail ? `${name}, ${detail}` : name}
+      >
+        <span className="disc-face">
+          {photoUrl ? (
+            <img src={photoUrl} alt="" loading="lazy" />
+          ) : (
+            <>
+              <canvas
+                ref={canvasRef}
+                width={144}
+                height={144}
+                aria-hidden="true"
+                style={pattern === 'translucent' ? { opacity: 0.72 } : undefined}
+              />
+              <span
+                className="disc-label"
+                style={labelUrl ? { backgroundImage: `url("${labelUrl}")` } : undefined}
+              />
+            </>
+          )}
+          {busy && (
+            <span className="disc-busy">
+              <Spinner size={20} />
+            </span>
+          )}
+        </span>
+        <span className="disc-name">{name}</span>
+        {detail && <span className="disc-detail">{detail}</span>}
+      </button>
+    );
+  },
+);
+
+DiscButton.displayName = 'DiscButton';

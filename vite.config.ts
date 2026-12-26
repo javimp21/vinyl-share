@@ -3,9 +3,18 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three', '@react-three/fiber', '@react-three/drei'],
+        },
+      },
+    },
+  },
   server: {
-    // The loopback IP, not localhost: it is the only local address Spotify lets users return to
-    host: '127.0.0.1',
+    // Listen on both localhost (YouTube embeds) and 127.0.0.1 (Spotify OAuth redirect)
+    host: true,
     port: 5173,
     proxy: {
       '/api': {

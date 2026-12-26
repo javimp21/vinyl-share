@@ -17,6 +17,7 @@ export const AUDIO_BITRATE = 192_000;
 
 export function exportSize(aspect: AspectPreset, quality: VideoQuality): { width: number; height: number } {
   const { width } = VIDEO_QUALITIES[quality];
+  if (aspect === 'story') return { width, height: Math.round((width * 16) / 9) };
   return { width, height: aspect === 'portrait' ? (width * 5) / 4 : width };
 }
 

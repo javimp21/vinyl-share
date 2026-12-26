@@ -292,31 +292,40 @@ const SkinnedHandModel: React.FC<SkinnedHandModelProps> = ({ side, style, rigRef
   const skinMaterial = useMemo(
     () =>
       new THREE.MeshPhysicalMaterial({
-        color: palette.skin,
-        roughness: palette.roughness,
+        color: '#d59f7e',
+        roughness: 0.62,
         metalness: 0.0,
-        sheen: palette.sheen,
-        sheenColor: new THREE.Color(palette.sheenColor),
+        sheen: 0.25,
+        sheenColor: new THREE.Color('#f4c7ab'),
         sheenRoughness: 0.62,
-        envMapIntensity: palette.envMapIntensity,
+        envMapIntensity: 0.45,
         transparent: true,
         opacity: 1,
       }),
-    [palette],
+    [],
   );
 
   const sleeveMaterial = useMemo(
     () =>
       new THREE.MeshStandardMaterial({
-        color: palette.sleeve,
+        color: '#1a1c22',
         roughness: 0.92,
         metalness: 0.0,
         envMapIntensity: 0.32,
         transparent: true,
         opacity: 1,
       }),
-    [palette.sleeve],
+    [],
   );
+
+  useEffect(() => {
+    skinMaterial.color.set(palette.skin);
+    skinMaterial.roughness = palette.roughness;
+    skinMaterial.sheen = palette.sheen;
+    skinMaterial.sheenColor.set(palette.sheenColor);
+    skinMaterial.envMapIntensity = palette.envMapIntensity;
+    sleeveMaterial.color.set(palette.sleeve);
+  }, [palette, skinMaterial, sleeveMaterial]);
 
   const { clonedModel, clonedGeometries } = useMemo(() => {
     const cloned = skeletonClone(gltf.scene);
@@ -364,9 +373,6 @@ const SkinnedHandModel: React.FC<SkinnedHandModelProps> = ({ side, style, rigRef
 
   // Capture immutable bind-pose bone transforms on cloned scene
   useEffect(() => {
-    skinMaterial.needsUpdate = true;
-    sleeveMaterial.needsUpdate = true;
-
     const findChain = (names: string[]): FingerChain => {
       const bones: BoneRest[] = [];
       for (const name of names) {

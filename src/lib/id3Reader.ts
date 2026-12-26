@@ -3,6 +3,7 @@ export interface BasicId3Tags {
   artist?: string;
   album?: string;
   year?: number;
+  coverBlobUrl?: string;
 }
 
 function readSynchsafeInt(bytes: Uint8Array, offset: number): number {
@@ -52,9 +53,42 @@ function decodeTextFrame(bytes: Uint8Array): string {
   return text.replace(/\0+/g, '').trim();
 }
 
+function findNullTerminator(bytes: Uint8Array, start: number, twoBytes: boolean): number {
+  if (twoBytes) {
+    for (let i = start; i + 1 < bytes.length; i += 2) {
+      if (bytes[i] === 0 && bytes[i + 1] === 0) return i;
+    }
+    return -1;
+  }
+  for (let i = start; i < bytes.length; i++) {
+    if (bytes[i] === 0) return i;
+  }
+  return -1;
+}
+
+function decodeApicFrame(payload: Uint8Array): string | undefined {
+  if (payload.length < 16) return undefined;
+  const encoding = payload[0];
+  const mimeEnd = findNullTerminator(payload, 1, false);
+  if (mimeEnd < 0 || mimeEnd + 2 >= payload.length) return undefined;
+  const rawMime = new TextDecoder('iso-8859-1').decode(payload.subarray(1, mimeEnd)).trim().toLowerCase();
+  const mime =
+    rawMime === 'image/jpg' ? 'image/jpeg' : rawMime === 'image/jpeg' || rawMime === 'image/png' ? rawMime : '';
+  if (!mime) return undefined;
+  // payload[mimeEnd + 1] is picture type (e.g. 3 = front cover)
+  const descStart = mimeEnd + 2;
+  const isUtf16 = encoding === 1 || encoding === 2;
+  const descEnd = findNullTerminator(payload, descStart, isUtf16);
+  if (descEnd < 0) return undefined;
+  const imgStart = descEnd + (isUtf16 ? 2 : 1);
+  if (imgStart >= payload.length || payload.length - imgStart <= 256) return undefined;
+  const imgBytes = payload.slice(imgStart);
+  return URL.createObjectURL(new Blob([imgBytes], { type: mime }));
+}
+
 export async function readBasicId3Tags(file: File): Promise<BasicId3Tags> {
   try {
-    const slice = file.slice(0, 65536);
+    const slice = file.slice(0, Math.min(file.size, 512 * 1024));
     const bytes = new Uint8Array(await slice.arrayBuffer());
     if (bytes.length < 10) return {};
     // "ID3" magic header
@@ -118,6 +152,9 @@ export async function readBasicId3Tags(file: File): Promise<BasicId3Tags> {
             if (m) tags.year = Number(m[0]);
           }
         }
+      } else if (frameId === 'APIC' && !tags.coverBlobUrl) {
+        const coverUrl = decodeApicFrame(bytes.subarray(dataStart, dataEnd));
+        if (coverUrl) tags.coverBlobUrl = coverUrl;
       }
 
       offset = dataEnd;
