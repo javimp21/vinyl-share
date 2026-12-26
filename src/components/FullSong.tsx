@@ -7,6 +7,8 @@ import {
   Link2,
   ListVideo,
   Loader2,
+  Maximize,
+  Minimize,
   Palette,
   Pause,
   Play,
@@ -18,7 +20,9 @@ import {
   Youtube,
 } from 'lucide-react';
 import type { LiveDeck } from '../lib/liveDeck';
+import { turntableFoley } from '../lib/turntableFoley';
 import { useAwake, useScreenOn } from '../lib/useAwake';
+import type { TrackResult } from '../types';
 import { VideoRows } from './VideoRows';
 import {
   BUFFERING,
@@ -46,8 +50,10 @@ interface Playback {
 interface FullSongProps {
   title: string;
   artist: string;
+  albumName?: string;
   /** Already chosen on YouTube: nothing to search */
   chosenId?: string;
+  queue?: TrackResult[];
   trackIndex?: number;
   trackCount?: number;
   showSleeve: boolean;
@@ -67,11 +73,37 @@ interface FullSongProps {
   onExit: () => void;
 }
 
-/** The whole song from YouTube, with only the turntable on the screen. */
+/** The whole song or album from YouTube, with only the turntable on the screen. */
+const normalizeSongKey = (text: string) =>
+  text
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/\s+/g, ' ');
+
+type FullscreenDoc = Document & {
+  webkitFullscreenEnabled?: boolean;
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type FullscreenEl = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+const isNativeFullscreen = () => {
+  if (typeof document === 'undefined') return false;
+  const doc = document as FullscreenDoc;
+  return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+};
+
 export const FullSong: React.FC<FullSongProps> = ({
   title,
   artist,
+  albumName,
   chosenId,
+  queue,
   trackIndex = 0,
   trackCount = 0,
   showSleeve,
@@ -102,10 +134,21 @@ export const FullSong: React.FC<FullSongProps> = ({
   /** The browser wants a tap before it lets the song sound */
   const [needsTap, setNeedsTap] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const [introActive, setIntroActive] = useState(false);
   const pressedTimerRef = useRef(0);
+  const introWatchdogRef = useRef(0);
+  const introSeekTimerRef = useRef(0);
+  const introUnmuteTimerRef = useRef(0);
+  const introDoneRef = useRef(false);
+  const introHoldRef = useRef(false);
+  const unlockedRef = useRef(false);
+  const videoCacheRef = useRef(new Map<string, SongVideo[]>());
+  const prefetchInFlightRef = useRef(new Set<string>());
   const [showVideo, setShowVideo] = useState(false);
   const [editingDisc, setEditingDisc] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [nativeFs, setNativeFs] = useState(isNativeFullscreen);
+  const [immersive, setImmersive] = useState(false);
   const player = useRef<YoutubePlayer | null>(null);
   const ytSearchInputRef = useRef<HTMLInputElement>(null);
   const seekLockUntilRef = useRef(0);
@@ -115,9 +158,12 @@ export const FullSong: React.FC<FullSongProps> = ({
   const hasAlbum = trackCount > 1;
   const hasNext = hasAlbum && trackIndex < trackCount - 1 && Boolean(onNextTrack);
   const hasPrev = hasAlbum && trackIndex > 0 && Boolean(onPrevTrack);
+  const albumPosRef = useRef({ hasAlbum, trackIndex, trackCount });
+  albumPosRef.current = { hasAlbum, trackIndex, trackCount };
   const clean = !asking && !showVideo && !editingDisc;
   const showingVideo = showVideo && !asking && !editingDisc;
-  const awaitingStartTap = clean && needsTap && !playback;
+  const awaitingStartTap = clean && needsTap && !playback && !introActive;
+  const fullscreenActive = nativeFs || immersive;
 
   useEffect(() => {
     deck.focusStart = awaitingStartTap;
@@ -128,7 +174,127 @@ export const FullSong: React.FC<FullSongProps> = ({
     };
   }, [deck, awaitingStartTap, onAwaitingStartChange]);
 
-  useEffect(() => () => window.clearTimeout(pressedTimerRef.current), []);
+  const clearIntroTimers = useCallback(() => {
+    window.clearTimeout(introWatchdogRef.current);
+    window.clearTimeout(introSeekTimerRef.current);
+    window.clearTimeout(introUnmuteTimerRef.current);
+  }, []);
+
+  const finishIntro = useCallback(() => {
+    clearIntroTimers();
+    if (!introHoldRef.current) return;
+    introHoldRef.current = false;
+    setIntroActive(false);
+    const p = player.current;
+    if (p) {
+      try {
+        p.unMute();
+        if (p.getPlayerState() !== PLAYING) p.playVideo();
+      } catch {
+        // ignore
+      }
+      const durationSec = (() => {
+        try {
+          return p.getDuration() || 0;
+        } catch {
+          return 0;
+        }
+      })();
+      const pos = albumPosRef.current;
+      setPlayback({ playing: true, ended: false, positionSec: 0, durationSec });
+      deck.setPlayback({
+        playing: true,
+        positionSec: 0,
+        durationSec,
+        trackIndex: pos.hasAlbum ? pos.trackIndex : undefined,
+        trackCount: pos.hasAlbum ? pos.trackCount : undefined,
+      });
+    }
+  }, [clearIntroTimers, deck]);
+
+  const startFirstTrackSequence = useCallback(() => {
+    turntableFoley.unlock();
+    turntableFoley.playButtonClick();
+    if (introDoneRef.current) {
+      deck.pressStart();
+      return;
+    }
+    introDoneRef.current = true;
+    unlockedRef.current = true;
+    introHoldRef.current = true;
+    setIntroActive(true);
+    try {
+      player.current?.mute();
+    } catch {
+      // ignore
+    }
+    deck.beginStart();
+    clearIntroTimers();
+    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 3200);
+  }, [clearIntroTimers, deck, finishIntro]);
+
+  useEffect(() => {
+    deck.onNeedleLift = () => turntableFoley.playNeedleLift();
+    deck.onNeedleDrop = (initial) => {
+      turntableFoley.playNeedleDrop(initial);
+      if (introHoldRef.current) {
+        clearIntroTimers();
+        introSeekTimerRef.current = window.setTimeout(() => {
+          try {
+            player.current?.seekTo(0, true);
+          } catch {
+            // ignore
+          }
+        }, 420);
+        introUnmuteTimerRef.current = window.setTimeout(() => finishIntro(), 560);
+      }
+    };
+    return () => {
+      deck.onNeedleDrop = undefined;
+      deck.onNeedleLift = undefined;
+      clearIntroTimers();
+      window.clearTimeout(pressedTimerRef.current);
+    };
+  }, [clearIntroTimers, deck, finishIntro]);
+
+  useEffect(() => {
+    const onFsChange = () => setNativeFs(isNativeFullscreen());
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const doc = document as FullscreenDoc;
+    const el = document.documentElement as FullscreenEl;
+    if (isNativeFullscreen()) {
+      if (doc.exitFullscreen) void doc.exitFullscreen().catch(() => {});
+      else if (doc.webkitExitFullscreen) void doc.webkitExitFullscreen();
+      return;
+    }
+    if (doc.fullscreenEnabled || doc.webkitFullscreenEnabled) {
+      if (el.requestFullscreen) {
+        void el.requestFullscreen().catch(() => setImmersive((v) => !v));
+        return;
+      }
+      if (el.webkitRequestFullscreen) {
+        try {
+          void el.webkitRequestFullscreen();
+          return;
+        } catch {
+          // fall through to immersive fallback
+        }
+      }
+    }
+    setImmersive((prev) => {
+      const next = !prev;
+      if (next) window.scrollTo(0, 1);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (playback) {
@@ -138,11 +304,15 @@ export const FullSong: React.FC<FullSongProps> = ({
   }, [playback]);
 
   const handleTapStart = useCallback(() => {
-    deck.pressStart();
+    startFirstTrackSequence();
     setPressed(true);
     window.clearTimeout(pressedTimerRef.current);
     pressedTimerRef.current = window.setTimeout(() => setPressed(false), 1400);
-  }, [deck]);
+  }, [startFirstTrackSequence]);
+
+  const handleAutoStart = useCallback(() => {
+    startFirstTrackSequence();
+  }, [startFirstTrackSequence]);
 
   const handleNeedsTap = useCallback((next: boolean) => {
     setNeedsTap(next);
@@ -152,20 +322,26 @@ export const FullSong: React.FC<FullSongProps> = ({
     }
   }, []);
 
-  // Reset per-song state when switching tracks (e.g. inside an album queue)
+  // Quietly prefetch neighbouring album tracks so transitions stay seamless
   useEffect(() => {
-    blocked.current.clear();
-    advancedRef.current = false;
-    window.clearTimeout(pressedTimerRef.current);
-    setPressed(false);
-    setQuery(song);
-    setVideos([]);
-    setError('');
-    setPlayback(null);
-    setAsking(false);
-    setVideoId(chosenId ?? '');
-    setSearching(!chosenId);
-  }, [song, chosenId]);
+    if (!queue || queue.length <= 1) return;
+    const indices = [trackIndex + 1, trackIndex + 2, trackIndex - 1];
+    for (const idx of indices) {
+      const item = queue[idx];
+      if (!item || item.videoId) continue;
+      const key = normalizeSongKey(`${item.artist} ${item.title}`);
+      if (!key || videoCacheRef.current.has(key) || prefetchInFlightRef.current.has(key)) continue;
+      prefetchInFlightRef.current.add(key);
+      void searchSongVideos(`${item.artist} ${item.title}`.trim())
+        .then((found) => {
+          if (found?.length) videoCacheRef.current.set(key, found);
+        })
+        .catch(() => {})
+        .finally(() => {
+          prefetchInFlightRef.current.delete(key);
+        });
+    }
+  }, [queue, trackIndex]);
 
   const lastSearch = useRef(0);
   const search = useCallback(async (text: string) => {
@@ -176,6 +352,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     const found = await searchSongVideos(text).catch(() => null);
     if (id !== lastSearch.current) return null;
     setSearching(false);
+    if (found?.length) videoCacheRef.current.set(normalizeSongKey(text), found);
     setVideos(found ?? []);
     if (!found) setError('Ahora mismo no puedo buscar en YouTube. Pega arriba el enlace del vídeo.');
     else if (!found.length) setError('No he encontrado vídeos. Prueba con otras palabras.');
@@ -192,9 +369,78 @@ export const FullSong: React.FC<FullSongProps> = ({
     setVideoId(id);
   };
 
-  // The song plays right away if it is there. If not, the results stay on the screen
+  // Switch tracks cleanly: keep Player mounted and platter spinning once unlocked
   useEffect(() => {
-    if (chosenId) return;
+    blocked.current.clear();
+    advancedRef.current = false;
+    window.clearTimeout(pressedTimerRef.current);
+    setPressed(false);
+    setQuery(song);
+    setError('');
+    setAsking(false);
+    setNeedsTap(false);
+
+    const pos = albumPosRef.current;
+    const key = normalizeSongKey(song);
+    const cached = videoCacheRef.current.get(key);
+    const cachedPick = cached ? pickSongVideo(cached, title, artist) : undefined;
+
+    if (unlockedRef.current) {
+      // Keep the record spinning smoothly and never unmount the unlocked YouTube iframe
+      setPlayback({ playing: true, ended: false, positionSec: 0, durationSec: 0 });
+      deck.setPlayback({
+        playing: true,
+        positionSec: 0,
+        durationSec: 180,
+        trackIndex: pos.hasAlbum ? pos.trackIndex : undefined,
+        trackCount: pos.hasAlbum ? pos.trackCount : undefined,
+      });
+      if (chosenId) {
+        setSearching(false);
+        setVideos([]);
+        setVideoId(chosenId);
+        return;
+      }
+      if (cachedPick && cached) {
+        lastSearch.current++;
+        setSearching(false);
+        setVideos(cached);
+        setVideoId(cachedPick.id);
+        return;
+      }
+      try {
+        player.current?.pauseVideo();
+      } catch {
+        // ignore
+      }
+      setVideos([]);
+      void search(song).then((found) => {
+        if (!found) return;
+        const pick = pickSongVideo(found, title, artist);
+        if (pick) setVideoId(pick.id);
+        else setAsking(true);
+      });
+      return () => {
+        lastSearch.current++;
+      };
+    }
+
+    setPlayback(null);
+    if (chosenId) {
+      setVideos([]);
+      setSearching(false);
+      setVideoId(chosenId);
+      return;
+    }
+    if (cachedPick && cached) {
+      setVideos(cached);
+      setSearching(false);
+      setVideoId(cachedPick.id);
+      return;
+    }
+    setVideos([]);
+    setVideoId('');
+    setSearching(true);
     void search(song).then((found) => {
       if (!found) return; // another search took over
       const pick = pickSongVideo(found, title, artist);
@@ -204,11 +450,14 @@ export const FullSong: React.FC<FullSongProps> = ({
     return () => {
       lastSearch.current++;
     };
-  }, [search, song, title, artist, chosenId]);
+  }, [search, song, title, artist, chosenId, deck]);
 
   const onPlayback = useCallback(
     (next: Playback | null) => {
       if (next && performance.now() < seekLockUntilRef.current) return;
+      if (next?.playing && !next.ended) {
+        unlockedRef.current = true;
+      }
       deck.setPlayback(
         next && !next.ended
           ? {
@@ -250,7 +499,15 @@ export const FullSong: React.FC<FullSongProps> = ({
   const replay = useCallback(() => {
     advancedRef.current = false;
     seekLockUntilRef.current = performance.now() + 700;
+    turntableFoley.unlock();
+    turntableFoley.playButtonClick();
+    if (introHoldRef.current) finishIntro();
     deck.pressStart();
+    try {
+      player.current?.unMute();
+    } catch {
+      // ignore
+    }
     player.current?.seekTo(0, true);
     player.current?.playVideo();
     if (playback) {
@@ -263,41 +520,64 @@ export const FullSong: React.FC<FullSongProps> = ({
         trackCount: hasAlbum ? trackCount : undefined,
       });
     }
-  }, [deck, hasAlbum, playback, trackCount, trackIndex]);
+  }, [deck, finishIntro, hasAlbum, playback, trackCount, trackIndex]);
 
   const togglePlay = useCallback(() => {
     if (playback?.ended) {
       replay();
       return;
     }
+    if (introHoldRef.current) {
+      finishIntro();
+      player.current?.pauseVideo();
+      return;
+    }
     if (playback?.playing) player.current?.pauseVideo();
     else player.current?.playVideo();
-  }, [playback?.ended, playback?.playing, replay]);
+  }, [finishIntro, playback?.ended, playback?.playing, replay]);
 
   const keyStateRef = useRef({
     clean,
+    immersive,
     onExit,
     togglePlay,
+    toggleFullscreen,
     wake,
     hasPrev,
     hasNext,
     onPrevTrack,
     onNextTrack,
   });
-  keyStateRef.current = { clean, onExit, togglePlay, wake, hasPrev, hasNext, onPrevTrack, onNextTrack };
+  keyStateRef.current = {
+    clean,
+    immersive,
+    onExit,
+    togglePlay,
+    toggleFullscreen,
+    wake,
+    hasPrev,
+    hasNext,
+    onPrevTrack,
+    onNextTrack,
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = keyStateRef.current;
       const onControl = ['BUTTON', 'INPUT', 'A'].includes((e.target as HTMLElement | null)?.tagName ?? '');
       if (e.key === 'Escape') {
-        if (!s.clean) {
+        if (s.immersive) {
+          setImmersive(false);
+        } else if (!s.clean) {
           setEditingDisc(false);
           setAsking(false);
           setShowVideo(false);
         } else {
           s.onExit();
         }
+      } else if ((e.key === 'f' || e.key === 'F') && !onControl && s.clean) {
+        e.preventDefault();
+        s.toggleFullscreen();
       } else if (e.key === 'ArrowRight' && !onControl && s.hasNext) s.onNextTrack?.();
       else if (e.key === 'ArrowLeft' && !onControl && s.hasPrev) s.onPrevTrack?.();
       else if (e.key === ' ' && !onControl) {
@@ -312,6 +592,7 @@ export const FullSong: React.FC<FullSongProps> = ({
   }, []);
 
   const onError = (message: string) => {
+    if (introHoldRef.current) finishIntro();
     blocked.current.add(videoId);
     const next = pickSongVideo(
       videos.filter((v) => !blocked.current.has(v.id)),
@@ -347,6 +628,7 @@ export const FullSong: React.FC<FullSongProps> = ({
       type="button"
       className="btn"
       onClick={() => {
+        if (introHoldRef.current) finishIntro();
         setEditingDisc(false);
         setAsking((a) => !a);
       }}
@@ -372,8 +654,8 @@ export const FullSong: React.FC<FullSongProps> = ({
   );
 
   const sourceNote = hasAlbum
-    ? `Cara A · ${trackIndex + 1} / ${trackCount} · Suena en YouTube`
-    : 'Suena en YouTube';
+    ? `Reproduciendo álbum${albumName ? ` · ${albumName}` : ''} · ${trackIndex + 1} / ${trackCount} · Suena en YouTube`
+    : 'Reproduciendo canción · Suena en YouTube';
 
   return (
     <div
@@ -381,6 +663,7 @@ export const FullSong: React.FC<FullSongProps> = ({
       data-clean={clean || undefined}
       data-video={showingVideo || undefined}
       data-disc={editingDisc || undefined}
+      data-immersive={immersive || undefined}
       data-awake={awake || !playback?.playing || playback?.ended || undefined}
     >
       <div className="full-deck" ref={deckAreaRef}>
@@ -429,10 +712,13 @@ export const FullSong: React.FC<FullSongProps> = ({
           <Player
             videoId={videoId}
             state={showingVideo ? 'shown' : needsTap && clean ? 'tap' : 'hidden'}
+            unlockedRef={unlockedRef}
+            introHoldRef={introHoldRef}
             playerRef={player}
             onPlayback={onPlayback}
             onNeedsTap={handleNeedsTap}
             onTapStart={handleTapStart}
+            onAutoStart={handleAutoStart}
             onError={onError}
           />
         )}
@@ -553,10 +839,10 @@ export const FullSong: React.FC<FullSongProps> = ({
               </div>
             </div>
           )}
-          {!playback && !needsTap && !pressed && (
+          {!playback && !needsTap && !pressed && !introActive && (
             <div className="full-start" role="status">
               <Loader2 size={26} className="spin" aria-hidden="true" />
-              <span>Poniendo la canción…</span>
+              <span>{hasAlbum ? 'Reproduciendo álbum…' : 'Reproduciendo canción…'}</span>
             </div>
           )}
           {playback?.ended && !hasNext && (
@@ -624,6 +910,7 @@ export const FullSong: React.FC<FullSongProps> = ({
                 playback={playback}
                 onSeek={(sec) => {
                   wake();
+                  if (introHoldRef.current) finishIntro();
                   advancedRef.current = false;
                   seekLockUntilRef.current = performance.now() + 700;
                   player.current?.seekTo(sec, true);
@@ -661,11 +948,25 @@ export const FullSong: React.FC<FullSongProps> = ({
                 <Compass size={18} aria-hidden="true" /> Centrar
               </button>
             )}
+            <button type="button" className="btn" aria-pressed={fullscreenActive} onClick={toggleFullscreen}>
+              {fullscreenActive ? <Minimize size={18} aria-hidden="true" /> : <Maximize size={18} aria-hidden="true" />}
+              {fullscreenActive ? 'Ventana' : 'Pantalla completa'}
+            </button>
             {another}
             {copyBtn}
             {changeBtn}
             {editVideoBtn}
           </div>
+          {immersive && (
+            <button
+              type="button"
+              className="btn immersive-exit"
+              aria-label="Salir de pantalla completa"
+              onClick={() => setImmersive(false)}
+            >
+              <Minimize size={18} aria-hidden="true" />
+            </button>
+          )}
         </>
       )}
     </div>
@@ -722,10 +1023,13 @@ interface PlayerProps {
   videoId: string;
   /** tap: out of the picture, but the next tap on the START button goes to it */
   state: 'shown' | 'tap' | 'hidden';
+  unlockedRef: React.MutableRefObject<boolean>;
+  introHoldRef: React.MutableRefObject<boolean>;
   playerRef: React.MutableRefObject<YoutubePlayer | null>;
   onPlayback: (playback: Playback | null) => void;
   onNeedsTap: (needsTap: boolean) => void;
   onTapStart: () => void;
+  onAutoStart: () => void;
   onError: (message: string) => void;
 }
 
@@ -736,10 +1040,13 @@ const TAP_AFTER_MS =
 const Player: React.FC<PlayerProps> = ({
   videoId,
   state,
+  unlockedRef,
+  introHoldRef,
   playerRef,
   onPlayback,
   onNeedsTap,
   onTapStart,
+  onAutoStart,
   onError,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -751,20 +1058,41 @@ const Player: React.FC<PlayerProps> = ({
   }
   prevStateRef.current = state;
   stateRef.current = state;
-  const events = useRef({ onError, onPlayback, onNeedsTap, onTapStart });
-  events.current = { onError, onPlayback, onNeedsTap, onTapStart };
+  const events = useRef({ onError, onPlayback, onNeedsTap, onTapStart, onAutoStart });
+  events.current = { onError, onPlayback, onNeedsTap, onTapStart, onAutoStart };
   /** One player for all the videos: the first tap is good for the next ones too */
   const loadedId = useRef('');
   const wantedId = useRef(videoId);
   const waitingSince = useRef(0);
+  const switchedAtRef = useRef(0);
+  const ignoreEndedUntilRef = useRef(0);
+  const autoRetryTimerRef = useRef(0);
 
   const load = useCallback(() => {
     const player = playerRef.current;
     if (!player || loadedId.current === wantedId.current) return;
+    const isSwitch = Boolean(loadedId.current);
     loadedId.current = wantedId.current;
     waitingSince.current = performance.now();
+    window.clearTimeout(autoRetryTimerRef.current);
+    if (isSwitch) {
+      switchedAtRef.current = waitingSince.current;
+      ignoreEndedUntilRef.current = waitingSince.current + 3000;
+      if (unlockedRef.current) {
+        autoRetryTimerRef.current = window.setTimeout(() => {
+          const p = playerRef.current;
+          if (!p) return;
+          try {
+            const st = p.getPlayerState();
+            if (st !== PLAYING && st !== BUFFERING) p.playVideo();
+          } catch {
+            // ignore
+          }
+        }, 1800);
+      }
+    }
     player.loadVideoById(wantedId.current);
-  }, [playerRef]);
+  }, [playerRef, unlockedRef]);
 
   useEffect(() => {
     wantedId.current = videoId;
@@ -806,7 +1134,20 @@ const Player: React.FC<PlayerProps> = ({
                 const now = ytPlayer.getPlayerState();
                 const positionSec = ytPlayer.getCurrentTime();
                 const durationSec = ytPlayer.getDuration();
+                if (introHoldRef.current) {
+                  if (now === PLAYING || now === BUFFERING) {
+                    try {
+                      ytPlayer.mute();
+                    } catch {
+                      // ignore
+                    }
+                    waitingSince.current = Infinity;
+                    events.current.onNeedsTap(false);
+                  }
+                  return;
+                }
                 if (now === ENDED) {
+                  if (performance.now() < ignoreEndedUntilRef.current) return;
                   waitingSince.current = Infinity;
                   events.current.onNeedsTap(false);
                   events.current.onPlayback({
@@ -819,27 +1160,79 @@ const Player: React.FC<PlayerProps> = ({
                 }
                 const started =
                   now === PLAYING || (positionSec > 0 && (now === PAUSED || now === BUFFERING));
+                if (started && (positionSec < 3 || performance.now() > switchedAtRef.current + 350)) {
+                  ignoreEndedUntilRef.current = 0;
+                }
+                if (started && !unlockedRef.current && now === PLAYING) {
+                  try {
+                    ytPlayer.mute();
+                  } catch {
+                    // ignore
+                  }
+                  waitingSince.current = Infinity;
+                  events.current.onNeedsTap(false);
+                  events.current.onAutoStart();
+                  return;
+                }
                 events.current.onPlayback(
                   started ? { playing: now === PLAYING, ended: false, positionSec, durationSec } : null,
                 );
+                const tapWait = unlockedRef.current ? 5500 : TAP_AFTER_MS;
                 if (started || now === BUFFERING) {
                   waitingSince.current = Infinity;
                   events.current.onNeedsTap(false);
-                } else if (performance.now() - waitingSince.current > TAP_AFTER_MS) {
+                } else if (performance.now() - waitingSince.current > tapWait) {
                   waitingSince.current = Infinity;
                   events.current.onNeedsTap(true);
                 }
               }, 400);
             },
             onStateChange: (ev) => {
-              if (!alive) return;
-              if (stateRef.current === 'tap' && (ev.data === PLAYING || ev.data === BUFFERING)) {
-                fireTapStartOnce();
-                waitingSince.current = Infinity;
-                events.current.onNeedsTap(false);
+              if (!alive || !ytPlayer) return;
+              if (ev.data === PLAYING || ev.data === BUFFERING) {
+                try {
+                  if (ytPlayer.getCurrentTime() < 3 || performance.now() > switchedAtRef.current + 350) {
+                    ignoreEndedUntilRef.current = 0;
+                  }
+                } catch {
+                  // ignore
+                }
+                if (introHoldRef.current) {
+                  try {
+                    ytPlayer.mute();
+                  } catch {
+                    // ignore
+                  }
+                  waitingSince.current = Infinity;
+                  events.current.onNeedsTap(false);
+                  return;
+                }
+                if (stateRef.current === 'tap') {
+                  fireTapStartOnce();
+                  waitingSince.current = Infinity;
+                  events.current.onNeedsTap(false);
+                  return;
+                }
+                if (ev.data === PLAYING && !unlockedRef.current) {
+                  try {
+                    ytPlayer.mute();
+                  } catch {
+                    // ignore
+                  }
+                  waitingSince.current = Infinity;
+                  events.current.onNeedsTap(false);
+                  events.current.onAutoStart();
+                }
               }
             },
-            onAutoplayBlocked: () => alive && events.current.onNeedsTap(true),
+            onAutoplayBlocked: () => {
+              if (!alive) return;
+              if (unlockedRef.current) {
+                waitingSince.current = performance.now();
+                return;
+              }
+              events.current.onNeedsTap(true);
+            },
             onError: () =>
               alive && events.current.onError('Ese vídeo no se puede ver fuera de YouTube. Elige otro.'),
           },
@@ -862,6 +1255,7 @@ const Player: React.FC<PlayerProps> = ({
       alive = false;
       window.clearInterval(poll);
       window.clearTimeout(tapped);
+      window.clearTimeout(autoRetryTimerRef.current);
       window.removeEventListener('blur', onBlur);
       try {
         ytPlayer?.destroy();
@@ -873,7 +1267,7 @@ const Player: React.FC<PlayerProps> = ({
       events.current.onPlayback(null);
       events.current.onNeedsTap(false);
     };
-  }, [playerRef, load]);
+  }, [playerRef, load, introHoldRef, unlockedRef]);
 
   useEffect(() => {
     const iframe = hostRef.current?.querySelector('iframe');

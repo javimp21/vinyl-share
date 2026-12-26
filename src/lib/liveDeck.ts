@@ -79,6 +79,10 @@ export class LiveDeck {
   focusStart = false;
   /** Fires when the flood of light is about to reach, or has just left, the corners of the screen */
   onLights?: (on: boolean) => void;
+  /** Fires when the stylus lands on the groove (`initial = true` on the first drop after `beginStart`) */
+  onNeedleDrop?: (initial: boolean) => void;
+  /** Fires when the stylus lifts back off the groove */
+  onNeedleLift?: () => void;
 
   private playback: DeckPlayback | null = null;
   private playbackAt = 0;
@@ -94,6 +98,11 @@ export class LiveDeck {
   private startZoom = 0;
   private pressTimer = -1;
   private holdStartCam = 0;
+  private starting = false;
+  private startElapsed = 0;
+  private leadInHold = 0;
+  private wasOnGroove = false;
+  private initialDropPending = false;
   private disc: DiscState = 'on';
   /** 0 = on the platter, 1 = out of the picture */
   private discOut = 0;
@@ -108,9 +117,20 @@ export class LiveDeck {
     }
   }
 
+  /** Realistic start sequence: button press -> platter spin-up -> tonearm swing -> needle drop + lead-in hold */
+  beginStart(): void {
+    this.pressStart();
+    this.starting = true;
+    this.startElapsed = 0;
+    this.initialDropPending = true;
+  }
+
   setPlayback(playback: DeckPlayback | null): void {
     this.playback = playback;
     this.playbackAt = performance.now();
+    if (playback?.playing && !this.starting && this.leadInHold > 0) {
+      this.leadInHold = 0;
+    }
   }
 
   /** Takes the record away, runs `dress` while nobody can see it, and brings the new one down. */
@@ -149,9 +169,9 @@ export class LiveDeck {
     }
   }
 
-  private moveArm(dt: number): void {
-    const playing = Boolean(this.playback?.playing);
-    const overRecord = Boolean(this.playback) && this.disc === 'on' && !this.nextDisc;
+  private moveArm(dt: number, armStartActive: boolean, holdActive: boolean): void {
+    const playing = Boolean(this.playback?.playing) || armStartActive || holdActive;
+    const overRecord = (Boolean(this.playback) || armStartActive || holdActive) && this.disc === 'on' && !this.nextDisc;
     const trackProgress = this.progress();
     const { trackIndex, trackCount } = this.playback ?? {};
     const grooveProgress =
@@ -174,20 +194,43 @@ export class LiveDeck {
       this.armYaw = target;
     }
 
-    // The needle touches the groove: the color of the record floods the room
-    if (overRecord && down && this.armLift < LIFT * 0.05) this.lights = true;
-    else if (!this.playback) this.lights = false;
+    // The needle touches the groove: fire foley callback and flood the room with color
+    const onGroove = overRecord && down && this.armLift < LIFT * 0.05;
+    if (onGroove && !this.wasOnGroove) {
+      this.lights = true;
+      const isInitial = this.initialDropPending;
+      this.initialDropPending = false;
+      if (this.starting) {
+        this.starting = false;
+        this.leadInHold = 1.0;
+      }
+      this.onNeedleDrop?.(isInitial);
+    } else if (!onGroove && this.wasOnGroove && this.armLift > LIFT * 0.25) {
+      this.onNeedleLift?.();
+    } else if (!this.playback && !armStartActive && !holdActive) {
+      this.lights = false;
+    }
+    this.wasOnGroove = onGroove;
   }
 
   update(delta: number): RigState {
     const dt = Math.min(delta, 0.1);
     this.time += dt;
-    const playing = Boolean(this.playback?.playing);
+    if (this.starting) {
+      this.startElapsed += dt;
+    }
+    if (this.leadInHold > 0) {
+      this.leadInHold = Math.max(0, this.leadInHold - dt);
+    }
+    const armStartActive = this.starting && this.startElapsed >= 0.38;
+    const spinStartActive = this.starting && this.startElapsed >= 0.14;
+    const holdActive = this.leadInHold > 0;
+    const playing = Boolean(this.playback?.playing) || armStartActive || holdActive;
 
     this.moveDisc(dt);
-    this.moveArm(dt);
+    this.moveArm(dt, armStartActive, holdActive);
 
-    const turning = playing && this.disc === 'on' && !this.nextDisc;
+    const turning = (Boolean(this.playback?.playing) || spinStartActive || holdActive) && this.disc === 'on' && !this.nextDisc;
     this.spinSpeed += ((turning ? OMEGA_VISUAL : 0) - this.spinSpeed) * (1 - Math.exp(-dt / 0.5));
     this.spin += this.spinSpeed * dt;
     const wasLit = this.lit > CORNERS_LIT;
@@ -245,8 +288,8 @@ export class LiveDeck {
       armYaw: this.armYaw,
       armLift: this.armLift,
       startButtonPress,
-      btLedColor: playing || pressing ? 'blue' : 'red',
-      btLedIntensity: playing || pressing ? 2.4 + Math.sin(this.time * 2.5) * 0.25 : 1.5 + Math.sin(this.time * 3) * 0.35,
+      btLedColor: playing || pressing || this.starting || holdActive ? 'blue' : 'red',
+      btLedIntensity: playing || pressing || this.starting || holdActive ? 2.4 + Math.sin(this.time * 2.5) * 0.25 : 1.5 + Math.sin(this.time * 3) * 0.35,
       leftHand: HIDDEN_HAND,
       rightHand: HIDDEN_HAND,
       lit: this.lit,

@@ -1763,8 +1763,28 @@ input::placeholder {
   pointer-events: none;
 }
 
-.full[data-clean] > :is(.tv-controls, .full-replay, .orbit-reset) {
+.full[data-clean] > :is(.tv-controls, .full-replay, .orbit-reset, .immersive-exit) {
   pointer-events: auto;
+}
+
+.full[data-immersive] :is(.tv-song, .full-bar) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.immersive-exit {
+  position: absolute;
+  right: max(3.5vmin, 16px, env(safe-area-inset-right));
+  bottom: max(3.5vmin, 16px, env(safe-area-inset-bottom));
+  z-index: 4;
+  opacity: 0.55;
+  transition: opacity 0.2s;
+}
+
+.immersive-exit:hover,
+.immersive-exit:active {
+  opacity: 1;
 }
 
 .full[data-clean][data-awake] {

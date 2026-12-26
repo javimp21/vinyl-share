@@ -5,6 +5,7 @@ import type { SpeakerProblem } from '../lib/spotify';
 import { cleanTitle } from '../lib/caption';
 import { isInApp, tellApp } from '../lib/nativeRemote';
 import { useAwake, useScreenOn } from '../lib/useAwake';
+import { turntableFoley } from '../lib/turntableFoley';
 
 const PROBLEMS: Record<SpeakerProblem, string> = {
   login: 'Spotify ha cerrado la sesión. Vuelve a conectarte.',
@@ -86,6 +87,8 @@ export const TvMode: React.FC<TvModeProps> = ({
     action = {
       label: 'Empezar',
       run: () => {
+        turntableFoley.unlock();
+        turntableFoley.playButtonClick();
         session.deck.pressStart();
         start();
         enterFullscreen();

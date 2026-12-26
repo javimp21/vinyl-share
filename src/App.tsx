@@ -9,6 +9,7 @@ import { DiscTab, type KeyFormProps, type SaveResult } from './components/panel/
 import { SceneTab } from './components/panel/SceneTab';
 import { VideoTab } from './components/panel/VideoTab';
 import { LiveAudioController } from './lib/audioPreview';
+import { turntableFoley } from './lib/turntableFoley';
 import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
 import { deriveRoomTheme } from './lib/roomTheme';
@@ -554,6 +555,7 @@ export default function App() {
   const handleUploadLocalAudio = async (file: File): Promise<{ ok: boolean; error?: string }> => {
     try {
       audioRef.current?.unlock();
+      turntableFoley.unlock();
       revokeLocalBlobUrl();
       const blobUrl = URL.createObjectURL(file);
       localBlobUrlRef.current = blobUrl;
@@ -633,6 +635,15 @@ export default function App() {
     }
   };
 
+  const exitNativeFullscreen = useCallback(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else if (doc.webkitFullscreenElement) void doc.webkitExitFullscreen?.();
+  }, []);
+
   const openFull = useCallback(() => {
     stageRef.current?.resetOrbit(true);
     setIsPlaying(false);
@@ -642,9 +653,10 @@ export default function App() {
     setFullOpen(true);
   }, []);
   const closeFull = useCallback(() => {
+    exitNativeFullscreen();
     stageRef.current?.resetOrbit(true);
     setFullOpen(false);
-  }, []);
+  }, [exitNativeFullscreen]);
 
   const handleSelectTrack = useCallback(
     async (
@@ -654,6 +666,7 @@ export default function App() {
       opts?: { mode?: 'play' | 'edit'; keepVinyl?: boolean; switchDisc?: boolean },
     ) => {
       audioRef.current?.unlock();
+      turntableFoley.unlock();
       revokeLocalBlobUrl();
       setSelectedTrack(track);
       setLocalAudio(null);
@@ -702,7 +715,9 @@ export default function App() {
     (index: number) => {
       const next = queue[index];
       if (!next) return;
-      const sameAlbum = Boolean(selectedTrack?.album && next.album === selectedTrack.album);
+      const sameAlbum =
+        queue.length > 1 &&
+        (!selectedTrack?.album || !next.album || next.album === selectedTrack.album);
       setQueueIndex(index);
       if (sameAlbum) {
         // Same physical LP: keep the record on the platter and just hop the needle to the new groove
@@ -837,6 +852,7 @@ export default function App() {
 
   const handleQuickPick = async (pick: QuickPick) => {
     audioRef.current?.unlock();
+    turntableFoley.unlock();
     setBusyPick(pick.query);
     setPickError(null);
     try {
@@ -1208,7 +1224,9 @@ export default function App() {
         <FullSong
           title={title}
           artist={selectedTrack.artist}
+          albumName={selectedTrack.album || undefined}
           chosenId={selectedTrack.videoId}
+          queue={queue}
           trackIndex={queueIndex}
           trackCount={queue.length}
           showSleeve={fullSleeve}
@@ -1216,6 +1234,7 @@ export default function App() {
           onPrevTrack={queueIndex > 0 ? () => selectQueueIndex(queueIndex - 1) : undefined}
           onNextTrack={queueIndex < queue.length - 1 ? () => selectQueueIndex(queueIndex + 1) : undefined}
           onChangeTrack={() => {
+            exitNativeFullscreen();
             stageRef.current?.resetOrbit(true);
             setFullOpen(false);
             setSearchOpen(true);
@@ -1241,7 +1260,7 @@ export default function App() {
           Vinyl Share
           {selectedTrack && (
             <button type="button" className="btn tv-open" disabled={isExporting} onClick={openFull}>
-              <ListMusic size={18} aria-hidden="true" /> Canción entera
+              <ListMusic size={18} aria-hidden="true" /> {queue.length > 1 ? 'Álbum entero' : 'Canción entera'}
             </button>
           )}
           {isTvOffered() && (
