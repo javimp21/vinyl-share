@@ -101,6 +101,8 @@ export class LiveDeck {
   private starting = false;
   private startElapsed = 0;
   private leadInHold = 0;
+  private hoverPause = 0;
+  private hoverDone = false;
   private wasOnGroove = false;
   private initialDropPending = false;
   private disc: DiscState = 'on';
@@ -122,6 +124,8 @@ export class LiveDeck {
     this.pressStart();
     this.starting = true;
     this.startElapsed = 0;
+    this.hoverPause = 0;
+    this.hoverDone = false;
     this.initialDropPending = true;
   }
 
@@ -183,12 +187,26 @@ export class LiveDeck {
       : ARM_YAW_REST;
     const gap = Math.abs(target - this.armYaw);
     const travelling = gap > 0.012;
-    const down = !travelling && (overRecord ? playing : true);
+    let hovering = false;
+    if (this.starting && armStartActive && !travelling) {
+      if (!this.hoverDone && this.armLift > LIFT * 0.75) {
+        this.hoverDone = true;
+        this.hoverPause = 0.22;
+      }
+      if (this.hoverPause > 0) {
+        this.hoverPause = Math.max(0, this.hoverPause - dt);
+        hovering = true;
+      }
+    }
+    const down = !travelling && !hovering && (overRecord ? playing : true);
+    const liftDur = this.starting ? 0.6 : 0.24;
+    const dropDur = this.starting ? 0.85 : 0.48;
 
-    this.armLift = approach(this.armLift, down ? 0 : LIFT, (dt * LIFT) / (down ? 0.45 : 0.22));
+    this.armLift = approach(this.armLift, down ? 0 : LIFT, (dt * LIFT) / (down ? dropDur : liftDur));
     if (travelling) {
       if (this.armLift > LIFT * 0.8) {
-        this.armYaw = approach(this.armYaw, target, dt * Math.min(0.85, 0.06 + gap * 3.2));
+        const swingSpeed = this.starting ? Math.min(0.26, 0.09 + gap * 0.52) : Math.min(0.85, 0.06 + gap * 3.2);
+        this.armYaw = approach(this.armYaw, target, dt * swingSpeed);
       }
     } else {
       this.armYaw = target;
@@ -202,7 +220,7 @@ export class LiveDeck {
       this.initialDropPending = false;
       if (this.starting) {
         this.starting = false;
-        this.leadInHold = 1.0;
+        this.leadInHold = 1.9;
       }
       this.onNeedleDrop?.(isInitial);
     } else if (!onGroove && this.wasOnGroove && this.armLift > LIFT * 0.25) {
@@ -222,8 +240,8 @@ export class LiveDeck {
     if (this.leadInHold > 0) {
       this.leadInHold = Math.max(0, this.leadInHold - dt);
     }
-    const armStartActive = this.starting && this.startElapsed >= 0.38;
-    const spinStartActive = this.starting && this.startElapsed >= 0.14;
+    const armStartActive = this.starting && this.startElapsed >= 0.95;
+    const spinStartActive = this.starting && this.startElapsed >= 0.25;
     const holdActive = this.leadInHold > 0;
     const playing = Boolean(this.playback?.playing) || armStartActive || holdActive;
 
@@ -231,7 +249,8 @@ export class LiveDeck {
     this.moveArm(dt, armStartActive, holdActive);
 
     const turning = (Boolean(this.playback?.playing) || spinStartActive || holdActive) && this.disc === 'on' && !this.nextDisc;
-    this.spinSpeed += ((turning ? OMEGA_VISUAL : 0) - this.spinSpeed) * (1 - Math.exp(-dt / 0.5));
+    const spinTau = this.starting ? 0.85 : 0.5;
+    this.spinSpeed += ((turning ? OMEGA_VISUAL : 0) - this.spinSpeed) * (1 - Math.exp(-dt / spinTau));
     this.spin += this.spinSpeed * dt;
     const wasLit = this.lit > CORNERS_LIT;
     this.lit = approach(this.lit, this.lights ? 1 : 0, dt / (this.lights ? FLOOD_SECONDS : DIM_SECONDS));

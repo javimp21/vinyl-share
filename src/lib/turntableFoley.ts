@@ -126,16 +126,16 @@ class TurntableFoley {
 
       if (!withLeadIn) return;
 
-      // Warm ~0.95s lead-in groove hiss + sparse dust pops fading out as the track starts
-      const dur = 0.95;
+      // Warm ~1.85s lead-in groove hiss + sparse dust pops fading out as the track starts
+      const dur = 1.85;
       const len = Math.floor(ctx.sampleRate * dur);
       const buf = ctx.createBuffer(1, len, ctx.sampleRate);
       const data = buf.getChannelData(0);
       let lp = 0;
-      const popCount = 3 + Math.floor(Math.random() * 3);
+      const popCount = 5 + Math.floor(Math.random() * 3);
       const popPositions = new Set<number>();
       for (let p = 0; p < popCount; p++) {
-        popPositions.add(Math.floor(ctx.sampleRate * (0.09 + Math.random() * 0.62)));
+        popPositions.add(Math.floor(ctx.sampleRate * (0.10 + Math.random() * 1.25)));
       }
       for (let i = 0; i < len; i++) {
         const n = Math.random() * 2 - 1;
@@ -155,7 +155,7 @@ class TurntableFoley {
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(0.55, now + 0.06);
-      gain.gain.setValueAtTime(0.55, now + 0.56);
+      gain.gain.setValueAtTime(0.55, now + 1.30);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
       src.connect(gain).connect(ctx.destination);

@@ -230,7 +230,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     }
     deck.beginStart();
     clearIntroTimers();
-    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 3200);
+    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 6800);
   }, [clearIntroTimers, deck, finishIntro]);
 
   useEffect(() => {
@@ -245,8 +245,8 @@ export const FullSong: React.FC<FullSongProps> = ({
           } catch {
             // ignore
           }
-        }, 420);
-        introUnmuteTimerRef.current = window.setTimeout(() => finishIntro(), 560);
+        }, 1080);
+        introUnmuteTimerRef.current = window.setTimeout(() => finishIntro(), 1250);
       }
     };
     return () => {
