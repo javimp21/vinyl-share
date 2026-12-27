@@ -1,4 +1,4 @@
-import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
+import { Muxer, StreamTarget } from 'mp4-muxer';
 import type { AspectPreset, ExportProgress, TrackResult, VideoQuality } from '../types';
 import { renderMixedStereoAudio } from './audioExportMix';
 import { getTimelineMarkers } from './timeline';
@@ -125,6 +125,46 @@ function fixAacMetadata(meta?: EncodedAudioChunkMetadata): EncodedAudioChunkMeta
   return { ...meta, decoderConfig: { ...meta.decoderConfig, description: AAC_SPECIFIC_CONFIG } };
 }
 
+/** Lets the page breathe. Hidden tabs only get one timer per second, which would stall a long video */
+function pause(ms: number): Promise<void> {
+  if (!document.hidden) return new Promise((r) => window.setTimeout(r, ms));
+  return new Promise((r) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      r();
+    };
+    port2.postMessage(null);
+  });
+}
+
+const HEAD_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Collects the MP4 as it is written. A whole song takes hundreds of MB, so everything but the start
+ * goes into blobs, which the browser can keep out of the memory of the page. The start stays at hand
+ * because the muxer comes back at the end to write the index there.
+ */
+class Mp4Sink {
+  private head = new Uint8Array(HEAD_BYTES);
+  private tail: Blob[] = [];
+  private end = 0;
+
+  write = (data: Uint8Array, position: number): void => {
+    const inHead = Math.max(0, Math.min(data.byteLength, HEAD_BYTES - position));
+    if (inHead > 0) this.head.set(data.subarray(0, inHead), position);
+    if (inHead < data.byteLength) {
+      if (position + inHead !== Math.max(HEAD_BYTES, this.end)) throw new Error('El MP4 ha quedado incompleto.');
+      this.tail.push(new Blob([data.subarray(inHead)]));
+    }
+    this.end = Math.max(this.end, position + data.byteLength);
+  };
+
+  toBlob(): Blob {
+    return new Blob([this.head.subarray(0, Math.min(this.end, HEAD_BYTES)), ...this.tail], { type: 'video/mp4' });
+  }
+}
+
 async function waitQueueBelow(
   getSize: () => number,
   maxSize: number,
@@ -139,7 +179,7 @@ async function waitQueueBelow(
     const err = getError?.();
     if (err) throw err;
     if (isClosed?.()) break;
-    await new Promise((r) => window.setTimeout(r, 4));
+    await pause(4);
   }
 }
 
@@ -197,12 +237,15 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
       throw new Error('Exportación cancelada.');
     }
 
-    const target = new ArrayBufferTarget();
+    const sink = new Mp4Sink();
+    const chunkFrames = 1024;
+    const totalSamples = mixedAudio.left.length;
     const muxer = new Muxer({
-      target,
+      target: new StreamTarget({ onData: sink.write, chunked: true, chunkSize: HEAD_BYTES }),
       video: { codec: 'avc', width, height },
       audio: { codec: 'aac', numberOfChannels: 2, sampleRate },
-      fastStart: 'in-memory',
+      // The index goes first, so it plays while it downloads. The spare packets are for the encoder's own padding
+      fastStart: { expectedVideoChunks: totalFrames, expectedAudioChunks: Math.ceil(totalSamples / chunkFrames) + 16 },
       firstTimestampBehavior: 'offset',
     });
 
@@ -234,6 +277,42 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     await opts.controller.beginExport(width, height);
     beganExport = true;
 
+    // The sound goes in step with the picture: the muxer holds back whichever track is ahead
+    let audioOffset = 0;
+    const encodeAudioUntil = async (endSample: number) => {
+      while (audioOffset < endSample) {
+        if (opts.abortSignal?.aborted) {
+          throw new Error('Exportación cancelada.');
+        }
+        if (encoderError) throw encoderError;
+
+        const n = Math.min(chunkFrames, totalSamples - audioOffset);
+        const planar = new Float32Array(n * 2);
+        planar.set(mixedAudio.left.subarray(audioOffset, audioOffset + n), 0);
+        planar.set(mixedAudio.right.subarray(audioOffset, audioOffset + n), n);
+
+        const audioData = new AudioData({
+          format: 'f32-planar',
+          sampleRate,
+          numberOfFrames: n,
+          numberOfChannels: 2,
+          timestamp: Math.round((audioOffset / sampleRate) * 1_000_000),
+          data: planar,
+        });
+        audioEncoder!.encode(audioData);
+        audioData.close();
+        audioOffset += n;
+
+        await waitQueueBelow(
+          () => audioEncoder!.encodeQueueSize,
+          8,
+          opts.abortSignal,
+          () => encoderError,
+          () => !audioEncoder || audioEncoder.state === 'closed',
+        );
+      }
+    };
+
     const frameDurationUs = Math.round(1_000_000 / fps);
     for (let i = 0; i < totalFrames; i++) {
       if (opts.abortSignal?.aborted) {
@@ -257,6 +336,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
         () => encoderError,
         () => !videoEncoder || videoEncoder.state === 'closed',
       );
+      await encodeAudioUntil(Math.min(totalSamples, Math.ceil(((i + 1) / fps) * sampleRate)));
 
       if (i % 3 === 0 || i === totalFrames - 1) {
         opts.onProgress({
@@ -265,7 +345,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
           frame: i + 1,
           totalFrames,
         });
-        await new Promise((r) => window.setTimeout(r, 0));
+        await pause(0);
       }
     }
 
@@ -276,39 +356,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
       totalFrames,
     });
 
-    const totalSamples = mixedAudio.left.length;
-    const chunkFrames = 1024;
-    for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
-      if (opts.abortSignal?.aborted) {
-        throw new Error('Exportación cancelada.');
-      }
-      if (encoderError) throw encoderError;
-
-      const n = Math.min(chunkFrames, totalSamples - offset);
-      const planar = new Float32Array(n * 2);
-      planar.set(mixedAudio.left.subarray(offset, offset + n), 0);
-      planar.set(mixedAudio.right.subarray(offset, offset + n), n);
-
-      const audioData = new AudioData({
-        format: 'f32-planar',
-        sampleRate,
-        numberOfFrames: n,
-        numberOfChannels: 2,
-        timestamp: Math.round((offset / sampleRate) * 1_000_000),
-        data: planar,
-      });
-      audioEncoder.encode(audioData);
-      audioData.close();
-
-      await waitQueueBelow(
-        () => audioEncoder!.encodeQueueSize,
-        8,
-        opts.abortSignal,
-        () => encoderError,
-        () => !audioEncoder || audioEncoder.state === 'closed',
-      );
-    }
-
+    await encodeAudioUntil(totalSamples);
     await videoEncoder.flush();
     await audioEncoder.flush();
     if (encoderError) throw encoderError;
@@ -318,7 +366,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
 
     muxer.finalize();
 
-    const blob = new Blob([target.buffer], { type: 'video/mp4' });
+    const blob = sink.toBlob();
     const url = URL.createObjectURL(blob);
 
     opts.onProgress({

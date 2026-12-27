@@ -29,8 +29,9 @@ export function useAwake(): { awake: boolean; wake: () => void } {
 }
 
 /** Keeps the screen on. Browsers drop the lock when the tab is hidden, so it asks again on return. */
-export function useScreenOn(): void {
+export function useScreenOn(active = true): void {
   useEffect(() => {
+    if (!active) return;
     let lock: WakeLockSentinel | null = null;
     let alive = true;
     const request = async () => {
@@ -46,5 +47,5 @@ export function useScreenOn(): void {
       document.removeEventListener('visibilitychange', request);
       void lock?.release();
     };
-  }, []);
+  }, [active]);
 }

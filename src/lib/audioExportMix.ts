@@ -142,16 +142,12 @@ export async function renderMixedStereoAudio(
   const totalSamples = Math.max(sampleRate, Math.ceil(opts.totalDuration * sampleRate));
   const { foleyL, foleyR } = generateFoleyChannels(totalSamples, sampleRate, opts);
 
-  const outL = new Float32Array(totalSamples);
-  const outR = new Float32Array(totalSamples);
-
-  for (let i = 0; i < totalSamples; i++) {
-    outL[i] = softLimit(foleyL[i] * 0.9);
-    outR[i] = softLimit(foleyR[i] * 0.9);
-  }
-
   if (!opts.audioUrl) {
-    return { left: outL, right: outR, sampleRate };
+    for (let i = 0; i < totalSamples; i++) {
+      foleyL[i] = softLimit(foleyL[i] * 0.9);
+      foleyR[i] = softLimit(foleyR[i] * 0.9);
+    }
+    return { left: foleyL, right: foleyR, sampleRate };
   }
 
   const resolvedUrl =
@@ -200,10 +196,11 @@ export async function renderMixedStereoAudio(
   const musicL = renderedMusic.getChannelData(0);
   const musicR = renderedMusic.numberOfChannels > 1 ? renderedMusic.getChannelData(1) : musicL;
 
+  // Mixed over the foley: a whole song takes some 80 MB per stereo copy
   for (let i = 0; i < totalSamples; i++) {
-    outL[i] = softLimit(musicL[i] + foleyL[i] * 0.9);
-    outR[i] = softLimit(musicR[i] + foleyR[i] * 0.9);
+    foleyL[i] = softLimit(musicL[i] + foleyL[i] * 0.9);
+    foleyR[i] = softLimit(musicR[i] + foleyR[i] * 0.9);
   }
 
-  return { left: outL, right: outR, sampleRate };
+  return { left: foleyL, right: foleyR, sampleRate };
 }

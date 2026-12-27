@@ -1,8 +1,7 @@
 import type { HandPoseState, RigState } from '../types';
 import {
-  ARM_YAW_INNER,
-  ARM_YAW_LEAD_IN,
   ARM_YAW_REST,
+  grooveYaw,
   OMEGA_VISUAL,
   PLATTER_POS,
   PLINTH_TOP_Y,
@@ -62,8 +61,6 @@ interface DeckPlayback {
   playing: boolean;
   positionSec: number;
   durationSec: number;
-  trackIndex?: number;
-  trackCount?: number;
 }
 
 type DiscState = 'on' | 'leaving' | 'away' | 'arriving';
@@ -86,6 +83,8 @@ export class LiveDeck {
 
   private playback: DeckPlayback | null = null;
   private playbackAt = 0;
+  private trackIndex = 0;
+  private trackCount = 1;
   private spin = 0;
   private spinSpeed = 0;
   private armYaw = ARM_YAW_REST;
@@ -127,6 +126,12 @@ export class LiveDeck {
     this.hoverPause = 0;
     this.hoverDone = false;
     this.initialDropPending = true;
+  }
+
+  /** Which song of the record it is. Known before it sounds, so the needle goes straight to its groove */
+  setTrack(index: number, count: number): void {
+    this.trackCount = Math.max(1, count);
+    this.trackIndex = Math.max(0, Math.min(this.trackCount - 1, index));
   }
 
   setPlayback(playback: DeckPlayback | null): void {
@@ -176,14 +181,8 @@ export class LiveDeck {
   private moveArm(dt: number, armStartActive: boolean, holdActive: boolean): void {
     const playing = Boolean(this.playback?.playing) || armStartActive || holdActive;
     const overRecord = (Boolean(this.playback) || armStartActive || holdActive) && this.disc === 'on' && !this.nextDisc;
-    const trackProgress = this.progress();
-    const { trackIndex, trackCount } = this.playback ?? {};
-    const grooveProgress =
-      trackCount && trackCount > 1 && trackIndex !== undefined
-        ? (Math.max(0, Math.min(trackCount - 1, trackIndex)) + trackProgress) / trackCount
-        : trackProgress;
     const target = overRecord
-      ? ARM_YAW_LEAD_IN + (ARM_YAW_INNER - ARM_YAW_LEAD_IN) * grooveProgress
+      ? grooveYaw((this.trackIndex + this.progress()) / this.trackCount)
       : ARM_YAW_REST;
     const gap = Math.abs(target - this.armYaw);
     const travelling = gap > 0.012;

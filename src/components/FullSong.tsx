@@ -154,13 +154,13 @@ export const FullSong: React.FC<FullSongProps> = ({
   const ytSearchInputRef = useRef<HTMLInputElement>(null);
   const seekLockUntilRef = useRef(0);
   const advancedRef = useRef(false);
+  /** Looking for the next song: what the player says is still about the previous one */
+  const betweenSongsRef = useRef(false);
   const { awake, wake } = useAwake();
   useScreenOn();
   const hasAlbum = trackCount > 1;
   const hasNext = hasAlbum && trackIndex < trackCount - 1 && Boolean(onNextTrack);
   const hasPrev = hasAlbum && trackIndex > 0 && Boolean(onPrevTrack);
-  const albumPosRef = useRef({ hasAlbum, trackIndex, trackCount });
-  albumPosRef.current = { hasAlbum, trackIndex, trackCount };
   const clean = !asking && !showVideo && !editingDisc;
   const showingVideo = showVideo && !asking && !editingDisc;
   const awaitingStartTap = clean && needsTap && !playback && !introActive;
@@ -201,14 +201,11 @@ export const FullSong: React.FC<FullSongProps> = ({
           return 0;
         }
       })();
-      const pos = albumPosRef.current;
       setPlayback({ playing: true, ended: false, positionSec: 0, durationSec });
       deck.setPlayback({
         playing: true,
         positionSec: 0,
         durationSec,
-        trackIndex: pos.hasAlbum ? pos.trackIndex : undefined,
-        trackCount: pos.hasAlbum ? pos.trackCount : undefined,
       });
     }
   }, [clearIntroTimers, deck]);
@@ -232,7 +229,7 @@ export const FullSong: React.FC<FullSongProps> = ({
     }
     deck.beginStart();
     clearIntroTimers();
-    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 6800);
+    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 8500);
   }, [clearIntroTimers, deck, finishIntro]);
 
   useEffect(() => {
@@ -364,6 +361,7 @@ export const FullSong: React.FC<FullSongProps> = ({
   const watch = (id: string) => {
     lastSearch.current++;
     advancedRef.current = false;
+    betweenSongsRef.current = false;
     setSearching(false);
     setError('');
     setAsking(false);
@@ -371,10 +369,17 @@ export const FullSong: React.FC<FullSongProps> = ({
     setVideoId(id);
   };
 
+  // Before anything else moves the arm: the needle has to know its groove before the song sounds
+  useEffect(() => {
+    if (hasAlbum) deck.setTrack(trackIndex, trackCount);
+    else deck.setTrack(0, 1);
+  }, [deck, hasAlbum, trackIndex, trackCount]);
+
   // Switch tracks cleanly: keep Player mounted and platter spinning once unlocked
   useEffect(() => {
     blocked.current.clear();
     advancedRef.current = false;
+    betweenSongsRef.current = false;
     window.clearTimeout(pressedTimerRef.current);
     setPressed(false);
     setQuery(song);
@@ -382,7 +387,6 @@ export const FullSong: React.FC<FullSongProps> = ({
     setAsking(false);
     setNeedsTap(false);
 
-    const pos = albumPosRef.current;
     const key = normalizeSongKey(song);
     const cached = videoCacheRef.current.get(key);
     const cachedPick = cached ? pickSongVideo(cached, title, artist) : undefined;
@@ -394,8 +398,6 @@ export const FullSong: React.FC<FullSongProps> = ({
         playing: true,
         positionSec: 0,
         durationSec: 180,
-        trackIndex: pos.hasAlbum ? pos.trackIndex : undefined,
-        trackCount: pos.hasAlbum ? pos.trackCount : undefined,
       });
       if (chosenId) {
         setSearching(false);
@@ -410,6 +412,7 @@ export const FullSong: React.FC<FullSongProps> = ({
         setVideoId(cachedPick.id);
         return;
       }
+      betweenSongsRef.current = true;
       try {
         player.current?.pauseVideo();
       } catch {
@@ -418,6 +421,7 @@ export const FullSong: React.FC<FullSongProps> = ({
       setVideos([]);
       void search(song).then((found) => {
         if (!found) return;
+        betweenSongsRef.current = false;
         const pick = pickSongVideo(found, title, artist);
         if (pick) setVideoId(pick.id);
         else setAsking(true);
@@ -456,7 +460,7 @@ export const FullSong: React.FC<FullSongProps> = ({
 
   const onPlayback = useCallback(
     (next: Playback | null) => {
-      if (next && performance.now() < seekLockUntilRef.current) return;
+      if (next && (betweenSongsRef.current || performance.now() < seekLockUntilRef.current)) return;
       if (next?.playing && !next.ended) {
         unlockedRef.current = true;
         setHasStarted(true);
@@ -467,22 +471,18 @@ export const FullSong: React.FC<FullSongProps> = ({
               playing: next.playing,
               positionSec: next.positionSec,
               durationSec: next.durationSec,
-              trackIndex: hasAlbum ? trackIndex : undefined,
-              trackCount: hasAlbum ? trackCount : undefined,
             }
           : next?.ended
             ? {
                 playing: false,
                 positionSec: next.durationSec,
                 durationSec: next.durationSec,
-                trackIndex: hasAlbum ? trackIndex : undefined,
-                trackCount: hasAlbum ? trackCount : undefined,
               }
             : null,
       );
       setPlayback(next);
     },
-    [deck, hasAlbum, trackIndex, trackCount],
+    [deck],
   );
 
   // Auto-advance to the next track when an album song finishes
@@ -519,11 +519,9 @@ export const FullSong: React.FC<FullSongProps> = ({
         playing: true,
         positionSec: 0,
         durationSec: playback.durationSec,
-        trackIndex: hasAlbum ? trackIndex : undefined,
-        trackCount: hasAlbum ? trackCount : undefined,
       });
     }
-  }, [deck, finishIntro, hasAlbum, playback, trackCount, trackIndex]);
+  }, [deck, finishIntro, playback]);
 
   const togglePlay = useCallback(() => {
     if (playback?.ended) {
@@ -923,8 +921,6 @@ export const FullSong: React.FC<FullSongProps> = ({
                     playing: next.playing,
                     positionSec: sec,
                     durationSec: next.durationSec,
-                    trackIndex: hasAlbum ? trackIndex : undefined,
-                    trackCount: hasAlbum ? trackCount : undefined,
                   });
                 }}
               />
@@ -1161,6 +1157,8 @@ const Player: React.FC<PlayerProps> = ({
                   });
                   return;
                 }
+                // Just after a change it still answers with the position of the previous song
+                if (performance.now() - switchedAtRef.current < 1500 && positionSec > 5) return;
                 const started =
                   now === PLAYING || (positionSec > 0 && (now === PAUSED || now === BUFFERING));
                 if (started && (positionSec < 3 || performance.now() > switchedAtRef.current + 350)) {

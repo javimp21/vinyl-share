@@ -9,6 +9,8 @@ export interface VideoTabProps {
   sceneConfig: SceneConfig;
   onSceneConfigChange: (patch: Partial<SceneConfig>) => void;
   playDuration: number;
+  /** All the audio there is for this song */
+  maxPlayDuration: number;
   onPlayDurationChange: (sec: number) => void;
   totalDuration: number;
   audioUrl: string;
@@ -25,6 +27,8 @@ export interface VideoTabProps {
   uploadError: string | null;
 }
 
+const CLIP_SECONDS = 14;
+
 export function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec + 0.001));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -34,6 +38,7 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   sceneConfig,
   onSceneConfigChange,
   playDuration,
+  maxPlayDuration,
   onPlayDurationChange,
   totalDuration,
   audioUrl,
@@ -115,12 +120,25 @@ export const VideoTab: React.FC<VideoTabProps> = ({
         />
       </div>
 
+      {localAudio && maxPlayDuration > CLIP_SECONDS && (
+        <div className="switches">
+          <Switch
+            label="Canción entera"
+            checked={playDuration >= maxPlayDuration}
+            onChange={(whole) => onPlayDurationChange(whole ? maxPlayDuration : CLIP_SECONDS)}
+          />
+        </div>
+      )}
       <Slider
         label="Música"
         value={playDuration}
         min={8}
-        max={24}
-        display={`${playDuration} s de ${Math.round(totalDuration)} s de vídeo`}
+        max={maxPlayDuration}
+        display={
+          totalDuration < 60
+            ? `${playDuration} s de ${Math.round(totalDuration)} s de vídeo`
+            : `${formatClock(playDuration)} de ${formatClock(totalDuration)} de vídeo`
+        }
         onChange={onPlayDurationChange}
       />
       {audioUrl && (
@@ -158,8 +176,8 @@ export const VideoTab: React.FC<VideoTabProps> = ({
           <>
             <p className="note">
               {hasClip
-                ? 'El vídeo solo puede llevar unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.'
-                : 'El vídeo de esta canción sale sin música. Sube tu archivo para que la lleve.'}
+                ? 'Sin tu archivo, el vídeo solo puede llevar el fragmento de 30 s del catálogo: la canción entera suena en YouTube, que no permite copiar su audio. Sube el archivo de esta canción y el vídeo la llevará entera.'
+                : 'El vídeo de esta canción sale sin música: suena en YouTube, que no permite copiar su audio. Sube tu archivo y el vídeo la llevará entera.'}
             </p>
             <input
               ref={fileRef}

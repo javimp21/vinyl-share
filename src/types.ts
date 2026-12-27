@@ -146,6 +146,8 @@ export interface TimelineConfig {
   playDuration: number;
   fps: number;
   fastIntro?: boolean;
+  /** Where the needle lands and lifts: 0 = outer groove, 1 = inner. Without it, it stays outside */
+  groove?: [number, number];
 }
 
 export interface TimelineMarkers {

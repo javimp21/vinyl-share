@@ -14,10 +14,11 @@ import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
 import { deriveRoomTheme } from './lib/roomTheme';
 import { cleanTitle } from './lib/caption';
-import { computeRigState, getTimelineMarkers, nonMusicDuration } from './lib/timeline';
+import { computeRigState, getTimelineMarkers, MAX_PLAY_SECONDS, nonMusicDuration } from './lib/timeline';
 import type { StageCaptureController } from './lib/exporterClient';
 import { LiveDeck } from './lib/liveDeck';
 import { beginLogin, completeLogin, isTvOffered, readTokens, SPOTIFY_CLIENT_ID } from './lib/spotify';
+import { useScreenOn } from './lib/useAwake';
 import { useTvSession } from './lib/useTvSession';
 import { trackFromVideo } from './lib/youtube';
 import { buildShareUrl, parseShareUrl } from './lib/shareUrl';
@@ -29,6 +30,7 @@ import type {
   ExportProgress,
   SceneConfig,
   SearchBrowseView,
+  TimelineConfig,
   TrackResult,
   VinylConfig,
   VinylSuggestion,
@@ -49,6 +51,7 @@ const INITIAL_VINYL: VinylConfig = {
 const INITIAL_ROOM = ['#f4b41a'];
 // Opens on the record already spinning, with the room lit
 const INITIAL_TIME = 10.4;
+const CLIP_SECONDS = 14;
 
 type EditTab = 'disc' | 'scene' | 'video';
 const TABS: Array<[EditTab, string]> = [
@@ -94,7 +97,7 @@ export default function App() {
     fastIntro: false,
   });
 
-  const [playDuration, setPlayDuration] = useState(14);
+  const [wantedPlayDuration, setPlayDuration] = useState(CLIP_SECONDS);
   const [previewDuration, setPreviewDuration] = useState(29.5);
   const [localAudio, setLocalAudio] = useState<{ url: string; name: string; durationSec: number } | null>(null);
   const [audioStartOffset, setAudioStartOffset] = useState(0);
@@ -196,18 +199,35 @@ export default function App() {
     exportProgress.status === 'rendering' ||
     exportProgress.status === 'encoding';
 
-  const timelineConfig = useMemo(
-    () => ({ playDuration, fps: 30, fastIntro: sceneConfig.fastIntro }),
-    [playDuration, sceneConfig.fastIntro],
+  // Rendering a whole song takes minutes, and a phone that locks itself would cut it short
+  useScreenOn(isExporting);
+
+  const activeAudioUrl = localAudio?.url || selectedTrack?.previewUrl || '';
+  const effectiveAudioDuration = localAudio?.durationSec ?? previewDuration;
+  // The video can carry all the audio there is: the whole file, or the clip of the catalogue
+  const maxPlayDuration = activeAudioUrl
+    ? Math.max(8, Math.min(MAX_PLAY_SECONDS, Math.ceil(effectiveAudioDuration)))
+    : 30;
+  const playDuration = Math.min(wantedPlayDuration, maxPlayDuration);
+
+  // The needle lands on the groove of the song within its record. The catalogue does not say which
+  // part of the song its clip is, so clips count from the beginning
+  const songSeconds = localAudio?.durationSec ?? (selectedTrack?.durationMs ?? 0) / 1000;
+  const songStart = localAudio && songSeconds > 0 ? Math.min(1, audioStartOffset / songSeconds) : 0;
+  const songEnd = songSeconds > 0 ? Math.min(1, songStart + playDuration / songSeconds) : songStart;
+  const songsOnRecord = Math.max(1, queue.length);
+  const grooveStart = (queueIndex + songStart) / songsOnRecord;
+  const grooveEnd = (queueIndex + songEnd) / songsOnRecord;
+
+  const timelineConfig = useMemo<TimelineConfig>(
+    () => ({ playDuration, fps: 30, fastIntro: sceneConfig.fastIntro, groove: [grooveStart, grooveEnd] }),
+    [playDuration, sceneConfig.fastIntro, grooveStart, grooveEnd],
   );
   const markers = useMemo(() => getTimelineMarkers(timelineConfig), [timelineConfig]);
   const rigSnapshot = useMemo(
     () => computeRigState(displayTime, timelineConfig, sceneConfig.cameraMode),
     [displayTime, timelineConfig, sceneConfig.cameraMode],
   );
-
-  const activeAudioUrl = localAudio?.url || selectedTrack?.previewUrl || '';
-  const effectiveAudioDuration = localAudio?.durationSec ?? previewDuration;
 
   const maxAudioStartOffset = useMemo(
     () => (activeAudioUrl ? Math.max(0, Math.floor(effectiveAudioDuration - playDuration)) : 0),
@@ -552,7 +572,11 @@ export default function App() {
     return true;
   }, []);
 
-  const handleUploadLocalAudio = async (file: File): Promise<{ ok: boolean; error?: string }> => {
+  /** `keepSong`: the file is the audio of the song already on the platter, so nothing else changes */
+  const handleUploadLocalAudio = async (
+    file: File,
+    keepSong: boolean,
+  ): Promise<{ ok: boolean; error?: string }> => {
     try {
       audioRef.current?.unlock();
       turntableFoley.unlock();
@@ -574,7 +598,16 @@ export default function App() {
         durationSec: durationSec > 1 ? durationSec : 180,
       });
       setAudioStartOffset(0);
+      setPlayDuration(MAX_PLAY_SECONDS);
       audioRef.current?.resetTriggers();
+
+      if (keepSong) {
+        replaceExportProgress(IDLE_EXPORT);
+        timeRef.current = 0;
+        setDisplayTime(0);
+        setIsPlaying(true);
+        return { ok: true };
+      }
 
       const { coverBlobUrl, ...plainTags } = tags;
 
@@ -629,6 +662,7 @@ export default function App() {
     revokeLocalBlobUrl();
     setLocalAudio(null);
     setAudioStartOffset(0);
+    setPlayDuration(CLIP_SECONDS);
     audioRef.current?.resetTriggers();
     if (selectedTrack?.source === 'local') {
       setSelectedTrack(null);
@@ -868,10 +902,10 @@ export default function App() {
     }
   };
 
-  const handleUpload = async (file: File) => {
+  const handleUpload = async (file: File, keepSong = false) => {
     setUploading(true);
     setUploadError(null);
-    const res = await handleUploadLocalAudio(file);
+    const res = await handleUploadLocalAudio(file, keepSong);
     setUploading(false);
     if (res.ok) {
       setSearchOpen(false);
@@ -1350,7 +1384,7 @@ export default function App() {
             onQuickPick={handleQuickPick}
             busyPick={busyPick}
             pickError={pickError}
-            onUpload={handleUpload}
+            onUpload={(file) => void handleUpload(file)}
             uploading={uploading}
             uploadError={uploadError}
             onClose={searchExpanded ? closeSearch : undefined}
@@ -1396,6 +1430,7 @@ export default function App() {
                     sceneConfig={sceneConfig}
                     onSceneConfigChange={patchScene}
                     playDuration={playDuration}
+                    maxPlayDuration={maxPlayDuration}
                     onPlayDurationChange={(sec) => {
                       setPlayDuration(sec);
                       if (timeRef.current > sec + nonMusicDuration(sceneConfig.fastIntro)) {
@@ -1411,7 +1446,7 @@ export default function App() {
                     onAudioStartOffsetChange={setAudioStartOffset}
                     localAudio={localAudio}
                     hasClip={Boolean(selectedTrack?.previewUrl)}
-                    onUpload={handleUpload}
+                    onUpload={(file) => void handleUpload(file, Boolean(selectedTrack))}
                     onClearLocalAudio={handleClearLocalAudio}
                     uploading={uploading}
                     uploadError={uploadError}
