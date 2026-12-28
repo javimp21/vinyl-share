@@ -65,7 +65,7 @@ export const ARM_YAW_REST = -0.04; // rests cleanly over arm-rest clip, tip abov
 export const ARM_YAW_LEAD_IN = solveArmYawForGrooveRadius(1.37);
 export const ARM_YAW_INNER = solveArmYawForGrooveRadius(0.76);
 
-export const DEFAULT_PLAY_DURATION = 15;
+export const DEFAULT_PLAY_DURATION = 30;
 export const MAX_PLAY_DURATION = 600;
 
 // Calmer, readable visual playback spin (~1 rev every 4.25s instead of dizzying 33⅓ real-time)

@@ -591,13 +591,39 @@ a {
   color: var(--room);
 }
 
-.duration-presets {
-  margin-top: -10px;
+.duration-picker {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 6px;
+  margin-top: -8px;
 }
 
-.duration-presets button {
-  min-height: 36px;
-  font-size: 14px;
+.duration-picker button {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.duration-picker button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.duration-picker input {
+  width: 100%;
+  height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .switches {

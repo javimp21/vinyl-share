@@ -230,18 +230,15 @@ app.get('/api/youtube-audio', async (req, res) => {
   if (YOUTUBE_AUDIO_SECRET) {
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
     const hasBearer = verifyBearerSecret(authHeader, YOUTUBE_AUDIO_SECRET);
-    if (isPrepare) {
-      if (!hasBearer) {
-        res.status(403).json({ ok: false, error: 'No autorizado.' });
-        return;
-      }
-    } else {
-      const exp = typeof req.query.exp === 'string' ? req.query.exp : '';
-      const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
-      if (!hasBearer && !verifyYoutubeAudioToken(v, exp, sig, YOUTUBE_AUDIO_SECRET)) {
-        res.status(403).json({ ok: false, error: 'Enlace caducado o no autorizado.' });
-        return;
-      }
+    const exp = typeof req.query.exp === 'string' ? req.query.exp : '';
+    const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+    const hasSignedToken = verifyYoutubeAudioToken(v, exp, sig, YOUTUBE_AUDIO_SECRET);
+    if (!hasBearer && !hasSignedToken) {
+      res.status(403).json({
+        ok: false,
+        error: isPrepare ? 'No autorizado.' : 'Enlace caducado o no autorizado.',
+      });
+      return;
     }
   } else if (IS_PROD) {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;

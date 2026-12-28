@@ -1,10 +1,9 @@
 FROM node:22-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg python3 ca-certificates curl \
+  && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
-  && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-  && chmod a+rx /usr/local/bin/yt-dlp \
+  && pip3 install --break-system-packages --no-cache-dir yt-dlp yt-dlp-ejs \
   && yt-dlp --version
 
 WORKDIR /app

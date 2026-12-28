@@ -86,7 +86,7 @@ export async function searchSongVideos(query: string): Promise<SongVideo[]> {
 
 const YT_AUDIO_CACHE_MAX = 30;
 const YT_AUDIO_MIN_BYTES = 4096;
-const YT_AUDIO_TIMEOUT_MS = 60_000;
+const YT_AUDIO_TIMEOUT_MS = 120_000;
 const MAX_CONCURRENT_DOWNLOADS = 3;
 
 let ytDlpReady = false;
@@ -254,6 +254,7 @@ async function runYtDlpDownload(videoId: string, cacheDir: string, target: strin
     const proxyUrl = process.env.YOUTUBE_PROXY_URL?.trim();
     const extractorArgs = process.env.YTDLP_EXTRACTOR_ARGS?.trim();
 
+    const startedAt = Date.now();
     await new Promise<void>((resolve, reject) => {
       let stderr = '';
       let timedOut = false;
@@ -263,12 +264,13 @@ async function runYtDlpDownload(videoId: string, cacheDir: string, target: strin
         '--no-warnings',
         '--quiet',
         '--js-runtimes', 'node',
+        '--concurrent-fragments', '4',
         '--max-filesize', '30M',
         '--match-filter', 'duration <= 900',
         '-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
         '-x',
         '--audio-format', 'm4a',
-        '--audio-quality', '0',
+        '--audio-quality', '128K',
       ];
       if (cookiesPath) args.push('--cookies', cookiesPath);
       if (proxyUrl) args.push('--proxy', proxyUrl);
@@ -282,21 +284,29 @@ async function runYtDlpDownload(videoId: string, cacheDir: string, target: strin
         } catch {
           // ignore
         }
+        console.warn('[yt-dlp] failed', videoId, 'timeout', `${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
         reject(new Error('Tiempo agotado descargando el audio de YouTube.'));
       }, YT_AUDIO_TIMEOUT_MS);
 
       proc.stderr.on('data', (chunk: Buffer) => {
         stderr = (stderr + chunk.toString()).slice(-1000);
       });
-      proc.on('error', () => {
+      proc.on('error', (err) => {
         clearTimeout(timer);
+        console.warn('[yt-dlp] failed', videoId, 'spawn-error', err.message);
         reject(new Error('No se pudo ejecutar yt-dlp en el servidor local.'));
       });
       proc.on('close', (code) => {
         clearTimeout(timer);
         if (timedOut) return;
-        if (code === 0) resolve();
-        else reject(new Error(formatYtDlpError(stderr, code)));
+        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
+        if (code === 0) {
+          console.log('[yt-dlp] downloaded', videoId, `${elapsedSec}s`);
+          resolve();
+        } else {
+          console.warn('[yt-dlp] failed', videoId, code, `${elapsedSec}s`, stderr.trim());
+          reject(new Error(formatYtDlpError(stderr, code)));
+        }
       });
     });
 

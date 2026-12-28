@@ -47,40 +47,17 @@ export default async function handler(req: ApiReq, res: ApiRes) {
       return;
     }
 
-    try {
-      const upstream = await fetch(`${workerUrl}/api/youtube-audio?v=${encodeURIComponent(rawV)}&prepare=1`, {
-        headers: { Authorization: `Bearer ${workerSecret}` },
-        signal: AbortSignal.timeout(28_000),
-      });
-      const data = (await upstream.json().catch(() => null)) as {
-        ok?: boolean;
-        durationSec?: number;
-        error?: string;
-      } | null;
+    const exp = Date.now() + DEFAULT_TOKEN_TTL_MS;
+    const sig = signYoutubeAudioToken(rawV, exp, workerSecret);
+    const directUrl = `${workerUrl}/api/youtube-audio?v=${encodeURIComponent(rawV)}&exp=${exp}&sig=${sig}`;
 
-      if (!upstream.ok || !data?.ok || !Number.isFinite(data.durationSec)) {
-        writeJson(res, 502, {
-          ok: false,
-          error: data?.error || 'No se pudo obtener el audio de YouTube.',
-        });
-        return;
-      }
-
-      const exp = Date.now() + DEFAULT_TOKEN_TTL_MS;
-      const sig = signYoutubeAudioToken(rawV, exp, workerSecret);
-      const directUrl = `${workerUrl}/api/youtube-audio?v=${encodeURIComponent(rawV)}&exp=${exp}&sig=${sig}`;
-
-      res.setHeader('Cache-Control', 'no-store');
-      writeJson(res, 200, {
-        ok: true,
-        videoId: rawV,
-        url: directUrl,
-        durationSec: data.durationSec,
-      });
-    } catch (err) {
-      console.error('[api/youtube-audio]', err);
-      writeJson(res, 502, { ok: false, error: 'No se pudo conectar con el servidor de audio de YouTube.' });
-    }
+    res.setHeader('Cache-Control', 'no-store');
+    writeJson(res, 200, {
+      ok: true,
+      videoId: rawV,
+      url: directUrl,
+      prepareUrl: `${directUrl}&prepare=1`,
+    });
     return;
   }
 

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileAudio, X, Youtube } from 'lucide-react';
 import type { AspectPreset, SceneConfig, VideoQuality } from '../../types';
 import { estimateSizeMb, VIDEO_QUALITIES } from '../../lib/videoQuality';
@@ -40,6 +40,19 @@ function formatLength(sec: number): string {
   return sec < 60 ? `${Math.round(sec)} s` : formatClock(sec);
 }
 
+function parseDurationInput(raw: string): number | null {
+  const clean = raw.trim();
+  if (!clean) return null;
+  const clockMatch = /^(\d+):([0-5]?\d)$/.exec(clean);
+  if (clockMatch) {
+    return Number(clockMatch[1]) * 60 + Number(clockMatch[2]);
+  }
+  if (/^\d+$/.test(clean)) {
+    return Number(clean);
+  }
+  return null;
+}
+
 export const VideoTab: React.FC<VideoTabProps> = ({
   sceneConfig,
   onSceneConfigChange,
@@ -67,19 +80,28 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   const fileRef = useRef<HTMLInputElement>(null);
   const clampedPlay = Math.min(playDuration, maxPlayDuration);
   const minPlay = Math.min(8, maxPlayDuration);
-  const presets: Array<[number, string, boolean]> = [];
-  if (maxPlayDuration > 15) {
-    for (const [sec, label] of [
-      [15, '15 s'],
-      [30, '30 s'],
-      [60, '1 min'],
-    ] as Array<[number, string]>) {
-      if (sec < maxPlayDuration - 2) presets.push([sec, label, false]);
+  const [draftDuration, setDraftDuration] = useState(() => formatClock(clampedPlay));
+  const editingDurationRef = useRef(false);
+
+  useEffect(() => {
+    if (!editingDurationRef.current) {
+      setDraftDuration(formatClock(clampedPlay));
     }
-    if (audioUrl) {
-      presets.push([maxPlayDuration, 'Entera', true]);
+  }, [clampedPlay]);
+
+  const commitDuration = () => {
+    editingDurationRef.current = false;
+    const parsed = parseDurationInput(draftDuration);
+    if (parsed === null) {
+      setDraftDuration(formatClock(clampedPlay));
+      return;
     }
-  }
+    const next = Math.max(minPlay, Math.min(maxPlayDuration, Math.round(parsed)));
+    setDraftDuration(formatClock(next));
+    if (next !== clampedPlay) {
+      onPlayDurationChange(next);
+    }
+  };
   return (
     <>
       <section className="field">
@@ -154,24 +176,45 @@ export const VideoTab: React.FC<VideoTabProps> = ({
         display={`${formatLength(clampedPlay)} de ${formatLength(totalDuration)} de vídeo`}
         onChange={onPlayDurationChange}
       />
-      {presets.length > 1 && (
-        <div className="segmented duration-presets" role="radiogroup" aria-label="Duración rápida">
-          {presets.map(([sec, label, isFull]) => (
-            <button
-              key={label}
-              type="button"
-              role="radio"
-              aria-checked={clampedPlay === sec}
-              onClick={() => {
-                onPlayDurationChange(sec);
-                if (isFull) onAudioStartOffsetChange(0);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="duration-picker">
+        <button
+          type="button"
+          aria-label="Restar 5 segundos"
+          disabled={clampedPlay <= minPlay}
+          onClick={() => onPlayDurationChange(Math.max(minPlay, clampedPlay - 5))}
+        >
+          −
+        </button>
+        <input
+          type="text"
+          inputMode="numeric"
+          aria-label="Duración exacta de la música"
+          value={draftDuration}
+          onFocus={() => {
+            editingDurationRef.current = true;
+          }}
+          onChange={(e) => setDraftDuration(e.target.value)}
+          onBlur={commitDuration}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              (e.target as HTMLInputElement).blur();
+            } else if (e.key === 'Escape') {
+              editingDurationRef.current = false;
+              setDraftDuration(formatClock(clampedPlay));
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+        />
+        <button
+          type="button"
+          aria-label="Sumar 5 segundos"
+          disabled={clampedPlay >= maxPlayDuration}
+          onClick={() => onPlayDurationChange(Math.min(maxPlayDuration, clampedPlay + 5))}
+        >
+          +
+        </button>
+      </div>
       {clampedPlay > 60 && (
         <p className="note">
           Los vídeos largos tardan más en renderizarse y ocupan unos{' '}

@@ -219,7 +219,7 @@ export default function App() {
   const effectiveAudioDuration = localAudio?.durationSec ?? ytAudio?.durationSec ?? previewDuration;
   const maxPlayDuration = activeAudioUrl
     ? Math.max(6, Math.min(MAX_PLAY_DURATION, Math.floor(effectiveAudioDuration)))
-    : 24;
+    : 60;
 
   const timelineConfig = useMemo(
     () => ({
@@ -361,22 +361,45 @@ export default function App() {
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           url?: string;
+          prepareUrl?: string;
           durationSec?: number;
           error?: string;
         } | null;
         if (cancelled) return;
-        if (
-          !res.ok ||
-          !data?.ok ||
-          !data.url ||
-          !Number.isFinite(data.durationSec) ||
-          (data.durationSec ?? 0) <= 1
-        ) {
+        if (!res.ok || !data?.ok || !data.url) {
           setYtAudioStatus('error');
           setYtAudioError(data?.error || 'No se pudo descargar el audio de YouTube.');
           return;
         }
-        setYtAudio({ videoId: vid, url: data.url, durationSec: data.durationSec! });
+
+        let durationSec = data.durationSec;
+        if (data.prepareUrl) {
+          const prepRes = await fetch(data.prepareUrl, { signal: ac.signal });
+          const prepData = (await prepRes.json().catch(() => null)) as {
+            ok?: boolean;
+            durationSec?: number;
+            error?: string;
+          } | null;
+          if (cancelled) return;
+          if (
+            !prepRes.ok ||
+            !prepData?.ok ||
+            !Number.isFinite(prepData.durationSec) ||
+            (prepData.durationSec ?? 0) <= 1
+          ) {
+            setYtAudioStatus('error');
+            setYtAudioError(prepData?.error || 'No se pudo descargar el audio de YouTube.');
+            return;
+          }
+          durationSec = prepData.durationSec;
+        }
+
+        if (!Number.isFinite(durationSec) || (durationSec ?? 0) <= 1) {
+          setYtAudioStatus('error');
+          setYtAudioError('No se pudo descargar el audio de YouTube.');
+          return;
+        }
+        setYtAudio({ videoId: vid, url: data.url, durationSec: durationSec! });
         setYtAudioStatus('ready');
       } catch (err) {
         if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
