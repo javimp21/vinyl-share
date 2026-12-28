@@ -74,6 +74,8 @@ function isAllowedCorsOrigin(origin?: string): boolean {
 const YT_RATE_WINDOW_MS = 10 * 60 * 1000;
 const YT_RATE_MAX_DOWNLOADS = 30;
 const ytRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const ytDurationCache = new Map<string, number>();
+const YT_DURATION_CACHE_MAX = 100;
 
 function consumeYoutubeDownloadQuota(ip: string): boolean {
   const now = Date.now();
@@ -273,7 +275,15 @@ app.get('/api/youtube-audio', async (req, res) => {
   try {
     const filePath = await downloadYoutubeAudio(v, CACHE_DIR);
     if (isPrepare) {
-      const durationSec = await probeAudioDuration(filePath);
+      let durationSec = ytDurationCache.get(v);
+      if (durationSec === undefined) {
+        durationSec = await probeAudioDuration(filePath);
+        if (ytDurationCache.size >= YT_DURATION_CACHE_MAX) {
+          const oldest = ytDurationCache.keys().next().value;
+          if (oldest !== undefined) ytDurationCache.delete(oldest);
+        }
+        ytDurationCache.set(v, durationSec);
+      }
       res.json({
         ok: true,
         videoId: v,

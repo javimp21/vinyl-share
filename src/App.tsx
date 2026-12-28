@@ -91,6 +91,7 @@ export default function App() {
   const [ytAudioStatus, setYtAudioStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [ytAudioError, setYtAudioError] = useState<string | null>(null);
   const [ytRetryNonce, setYtRetryNonce] = useState(0);
+  const [activeFullVideoId, setActiveFullVideoId] = useState('');
 
   const [sceneConfig, setSceneConfig] = useState<SceneConfig>({
     handStyle: 'natural',
@@ -144,6 +145,15 @@ export default function App() {
   const exportBlobUrlRef = useRef<string | null>(null);
   const shareHydratedRef = useRef(false);
   const resolvedVideoIdsRef = useRef<Map<string, string>>(new Map());
+  const ytPrepareCacheRef = useRef<
+    Map<string, { url: string; durationSec: number; expiresAt: number }>
+  >(new Map());
+  const ytPrepareInFlightRef = useRef<
+    Map<string, Promise<{ url: string; durationSec: number }>>
+  >(new Map());
+  const lastYtRetryRef = useRef(0);
+  const selectedTrackIdRef = useRef<string | undefined>(undefined);
+  selectedTrackIdRef.current = selectedTrack?.id;
   const ytAudioRef = useRef(ytAudio);
   ytAudioRef.current = ytAudio;
   const ytAudioStatusRef = useRef(ytAudioStatus);
@@ -262,10 +272,13 @@ export default function App() {
   useEffect(() => {
     void fetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { localExport?: boolean; youtubeAudio?: boolean } | null) => {
+      .then((d: { localExport?: boolean; youtubeAudio?: boolean; workerHealthUrl?: string } | null) => {
         if (d) {
           setLocalExportAvailable(Boolean(d.localExport));
           setYoutubeAudioAvailable(Boolean(d.youtubeAudio));
+          if (d.workerHealthUrl) {
+            void fetch(d.workerHealthUrl).catch(() => {});
+          }
         }
       })
       .catch(() => {});
@@ -311,7 +324,83 @@ export default function App() {
     audioRef.current?.loadTrack(live ? '' : activeAudioUrl);
   }, [activeAudioUrl, live]);
 
-  // Prepare full YouTube audio in the editor when running locally with yt-dlp
+  const prepareYoutubeAudioForId = useCallback(
+    async (vid: string, force = false): Promise<{ url: string; durationSec: number }> => {
+      if (force) {
+        ytPrepareCacheRef.current.delete(vid);
+      } else {
+        const cached = ytPrepareCacheRef.current.get(vid);
+        if (cached && cached.expiresAt > Date.now()) {
+          return { url: cached.url, durationSec: cached.durationSec };
+        }
+      }
+
+      const existing = ytPrepareInFlightRef.current.get(vid);
+      if (existing) return existing;
+
+      const task = (async () => {
+        const res = await fetch(`/api/youtube-audio?v=${encodeURIComponent(vid)}&prepare=1`);
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          url?: string;
+          prepareUrl?: string;
+          durationSec?: number;
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.ok || !data.url) {
+          throw new Error(data?.error || 'No se pudo descargar el audio de YouTube.');
+        }
+
+        let durationSec = data.durationSec;
+        if (data.prepareUrl) {
+          const prepRes = await fetch(data.prepareUrl);
+          const prepData = (await prepRes.json().catch(() => null)) as {
+            ok?: boolean;
+            durationSec?: number;
+            error?: string;
+          } | null;
+          if (
+            !prepRes.ok ||
+            !prepData?.ok ||
+            !Number.isFinite(prepData.durationSec) ||
+            (prepData.durationSec ?? 0) <= 1
+          ) {
+            throw new Error(prepData?.error || 'No se pudo descargar el audio de YouTube.');
+          }
+          durationSec = prepData.durationSec;
+        }
+
+        if (!Number.isFinite(durationSec) || (durationSec ?? 0) <= 1) {
+          throw new Error('No se pudo descargar el audio de YouTube.');
+        }
+
+        const result = { url: data.url, durationSec: durationSec! };
+        ytPrepareCacheRef.current.set(vid, {
+          ...result,
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        });
+        return result;
+      })().finally(() => {
+        ytPrepareInFlightRef.current.delete(vid);
+      });
+
+      ytPrepareInFlightRef.current.set(vid, task);
+      return task;
+    },
+    [],
+  );
+
+  // Silently prefetch full YouTube audio while the user listens in FullSong (after 3.5s dwell)
+  useEffect(() => {
+    if (!fullOpen || !youtubeAudioAvailable || !activeFullVideoId || localAudio) return;
+    const vid = activeFullVideoId;
+    const timer = window.setTimeout(() => {
+      void prepareYoutubeAudioForId(vid).catch(() => {});
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [fullOpen, youtubeAudioAvailable, activeFullVideoId, localAudio, prepareYoutubeAudioForId]);
+
+  // Prepare full YouTube audio in the editor when available (reuses prefetch cache & in-flight promises)
   useEffect(() => {
     if (localAudio || !selectedTrack) {
       setYtAudio(null);
@@ -321,11 +410,15 @@ export default function App() {
     }
     if (live || !youtubeAudioAvailable) return;
 
+    const forceRetry = ytRetryNonce !== lastYtRetryRef.current;
+    lastYtRetryRef.current = ytRetryNonce;
+
     const trackId = selectedTrack.id;
     const trackTitle = selectedTrack.title;
     const trackArtist = selectedTrack.artist;
     const knownVid = selectedTrack.videoId || resolvedVideoIdsRef.current.get(trackId);
     if (
+      !forceRetry &&
       knownVid &&
       ytAudioRef.current?.videoId === knownVid &&
       ytAudioStatusRef.current === 'ready'
@@ -333,7 +426,16 @@ export default function App() {
       return;
     }
 
-    const ac = new AbortController();
+    if (!forceRetry && knownVid) {
+      const cached = ytPrepareCacheRef.current.get(knownVid);
+      if (cached && cached.expiresAt > Date.now()) {
+        setYtAudio({ videoId: knownVid, url: cached.url, durationSec: cached.durationSec });
+        setYtAudioStatus('ready');
+        setYtAudioError(null);
+        return;
+      }
+    }
+
     let cancelled = false;
     setYtAudio(null);
     setYtAudioStatus('loading');
@@ -355,62 +457,23 @@ export default function App() {
           resolvedVideoIdsRef.current.set(trackId, vid);
         }
 
-        const res = await fetch(`/api/youtube-audio?v=${encodeURIComponent(vid)}&prepare=1`, {
-          signal: ac.signal,
-        });
-        const data = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          url?: string;
-          prepareUrl?: string;
-          durationSec?: number;
-          error?: string;
-        } | null;
+        const prepared = await prepareYoutubeAudioForId(vid, forceRetry);
         if (cancelled) return;
-        if (!res.ok || !data?.ok || !data.url) {
-          setYtAudioStatus('error');
-          setYtAudioError(data?.error || 'No se pudo descargar el audio de YouTube.');
-          return;
-        }
-
-        let durationSec = data.durationSec;
-        if (data.prepareUrl) {
-          const prepRes = await fetch(data.prepareUrl, { signal: ac.signal });
-          const prepData = (await prepRes.json().catch(() => null)) as {
-            ok?: boolean;
-            durationSec?: number;
-            error?: string;
-          } | null;
-          if (cancelled) return;
-          if (
-            !prepRes.ok ||
-            !prepData?.ok ||
-            !Number.isFinite(prepData.durationSec) ||
-            (prepData.durationSec ?? 0) <= 1
-          ) {
-            setYtAudioStatus('error');
-            setYtAudioError(prepData?.error || 'No se pudo descargar el audio de YouTube.');
-            return;
-          }
-          durationSec = prepData.durationSec;
-        }
-
-        if (!Number.isFinite(durationSec) || (durationSec ?? 0) <= 1) {
-          setYtAudioStatus('error');
-          setYtAudioError('No se pudo descargar el audio de YouTube.');
-          return;
-        }
-        setYtAudio({ videoId: vid, url: data.url, durationSec: durationSec! });
+        setYtAudio({ videoId: vid, url: prepared.url, durationSec: prepared.durationSec });
         setYtAudioStatus('ready');
       } catch (err) {
         if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
         setYtAudioStatus('error');
-        setYtAudioError('No se pudo obtener el audio de YouTube.');
+        setYtAudioError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'No se pudo obtener el audio de YouTube.',
+        );
       }
     })();
 
     return () => {
       cancelled = true;
-      ac.abort();
     };
   }, [
     live,
@@ -421,6 +484,7 @@ export default function App() {
     selectedTrack?.artist,
     youtubeAudioAvailable,
     ytRetryNonce,
+    prepareYoutubeAudioForId,
   ]);
 
   // Sync preview audio whenever playback state/time updates
@@ -728,6 +792,7 @@ export default function App() {
       setYtAudio(null);
       setYtAudioStatus('idle');
       setYtAudioError(null);
+      setActiveFullVideoId('');
       setPlayDuration(DEFAULT_PLAY_DURATION);
       setAudioStartOffset(0);
       audioRef.current?.resetTriggers();
@@ -809,12 +874,17 @@ export default function App() {
     setFullOpen(true);
   }, []);
   const handleFullVideoResolved = useCallback((trackId: string, videoId: string) => {
-    if (trackId && videoId) resolvedVideoIdsRef.current.set(trackId, videoId);
+    if (!trackId || !videoId) return;
+    resolvedVideoIdsRef.current.set(trackId, videoId);
+    if (selectedTrackIdRef.current === trackId) {
+      setActiveFullVideoId(videoId);
+    }
   }, []);
 
   const closeFull = useCallback(() => {
     exitNativeFullscreen();
     stageRef.current?.resetOrbit(true);
+    setActiveFullVideoId('');
     if (selectedTrack) {
       const resolved = resolvedVideoIdsRef.current.get(selectedTrack.id);
       if (resolved && resolved !== selectedTrack.videoId) {
@@ -844,6 +914,7 @@ export default function App() {
       setYtAudio(null);
       setYtAudioStatus('idle');
       setYtAudioError(null);
+      setActiveFullVideoId('');
       setPlayDuration(DEFAULT_PLAY_DURATION);
       setAudioStartOffset(0);
       setPreviewDuration(29.5);
@@ -901,6 +972,7 @@ export default function App() {
         setYtAudio(null);
         setYtAudioStatus('idle');
         setYtAudioError(null);
+        setActiveFullVideoId('');
         setPlayDuration(DEFAULT_PLAY_DURATION);
         setAudioStartOffset(0);
         setPreviewDuration(29.5);

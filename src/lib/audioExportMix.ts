@@ -1,6 +1,6 @@
 // Client-side stereo turntable foley + music mixer mirroring server/audio.ts.
 // Produces normalized Float32Array stereo channels ready for WebCodecs AudioEncoder.
-import { resolveClientAudioUrl } from './audioUrl';
+import { getDecodedAudioBuffer } from './audioDecodeCache';
 
 export interface ClientMixOptions {
   audioUrl: string | null;
@@ -155,21 +155,7 @@ export async function renderMixedStereoAudio(
     return { left: outL, right: outR, sampleRate };
   }
 
-  const resolvedUrl = resolveClientAudioUrl(opts.audioUrl);
-
-  const res = await fetch(resolvedUrl);
-  if (!res.ok) {
-    throw new Error(`No se pudo cargar el audio para exportar (HTTP ${res.status}).`);
-  }
-  const arrayBuf = await res.arrayBuffer();
-
-  const OfflineAC =
-    window.OfflineAudioContext ||
-    (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext })
-      .webkitOfflineAudioContext;
-
-  const decodeCtx = new OfflineAC(2, 1, sampleRate);
-  const decoded = await decodeCtx.decodeAudioData(arrayBuf);
+  const decoded = await getDecodedAudioBuffer(opts.audioUrl);
 
   const realDur = decoded.duration;
   const startSec = Math.min(Math.max(0, opts.audioStartOffset), Math.max(0, realDur - 1.0));
@@ -178,7 +164,42 @@ export async function renderMixedStereoAudio(
   const fadeOutDur = Math.min(1.35, effectivePlayDur * 0.5);
   const fadeOutStart = Math.max(fadeInDur, effectivePlayDur - fadeOutDur);
 
-  // Resample/render music segment cleanly to target sampleRate via OfflineAudioContext
+  // Fast path: when decoded sampleRate already matches target, mix directly without OfflineAudioContext
+  if (decoded.sampleRate === sampleRate) {
+    const srcL = decoded.getChannelData(0);
+    const srcR = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : srcL;
+    const dstStart = Math.max(0, Math.floor(opts.needleDropTime * sampleRate));
+    const srcStart = Math.max(0, Math.floor(startSec * sampleRate));
+    const copyLen = Math.min(
+      Math.floor(effectivePlayDur * sampleRate),
+      totalSamples - dstStart,
+      srcL.length - srcStart,
+    );
+    const fadeInSamples = Math.max(1, fadeInDur * sampleRate);
+    const fadeOutStartSample = fadeOutStart * sampleRate;
+    const fadeOutSamples = Math.max(1, fadeOutDur * sampleRate);
+
+    for (let i = 0; i < copyLen; i++) {
+      let env = 0.88;
+      if (i < fadeInSamples) {
+        env = 0.88 * (i / fadeInSamples);
+      } else if (i >= fadeOutStartSample) {
+        env = 0.88 * Math.max(0, 1 - (i - fadeOutStartSample) / fadeOutSamples);
+      }
+      const di = dstStart + i;
+      const si = srcStart + i;
+      outL[di] = softLimit(srcL[si] * env + foleyL[di] * 0.9);
+      outR[di] = softLimit(srcR[si] * env + foleyR[di] * 0.9);
+    }
+
+    return { left: outL, right: outR, sampleRate };
+  }
+
+  // Fallback: resample/render music segment cleanly to target sampleRate via OfflineAudioContext
+  const OfflineAC =
+    window.OfflineAudioContext ||
+    (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext })
+      .webkitOfflineAudioContext;
   const musicRenderCtx = new OfflineAC(2, totalSamples, sampleRate);
   const src = musicRenderCtx.createBufferSource();
   src.buffer = decoded;

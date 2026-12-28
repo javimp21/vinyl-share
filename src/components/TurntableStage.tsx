@@ -534,8 +534,8 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         const el = gl.domElement;
         prevRef.current = { width: el.clientWidth, height: el.clientHeight, dpr: gl.getPixelRatio() };
         exportSizeRef.current = { width, height };
-        // Supersample on desktop; phones already get MSAA and need the speed, and so does 1440p
-        setDpr(width > 1080 || window.matchMedia('(pointer: coarse)').matches ? 1 : 1.25);
+        // Keep exact output resolution with MSAA (no 1.25x supersampling overhead)
+        setDpr(1);
         setSize(width, height, false);
         // Pin the canvas over the frame so the page shows the video being rendered.
         // Goes after setSize, which writes its own CSS size
@@ -554,7 +554,16 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
         composeCanvasRef.current.height = height;
         await new Promise((r) => requestAnimationFrame(() => r(null)));
       },
-      renderFrameToCanvas: renderToCompose,
+      renderFrameToCanvas: (timeSec) => {
+        const exp = exportSizeRef.current;
+        const glCanvas = gl.domElement;
+        if (exp && glCanvas.width === exp.width && glCanvas.height === exp.height) {
+          applyRig(computeRigState(timeSec, timelineConfig, sceneConfig.cameraMode));
+          gl.render(scene, camera);
+          return glCanvas;
+        }
+        return renderToCompose(timeSec);
+      },
       renderFrameToJpeg: (timeSec) =>
         new Promise<Blob>((resolve, reject) => {
           renderToCompose(timeSec).toBlob(
@@ -622,7 +631,7 @@ const InnerScene = forwardRef<InnerSceneHandle, TurntableStageProps>(
 
     return (
       <>
-        {!IS_MOBILE && <SoftShadows size={22} samples={9} focus={0.4} />}
+        {!IS_MOBILE && <SoftShadows size={22} samples={6} focus={0.4} />}
 
         {/* Softboxes. Only seen as reflections on the metal, the acrylic and the grooves */}
         <Environment key={environment === 'desk' ? 'desk' : theme.room} resolution={128} frames={1}>

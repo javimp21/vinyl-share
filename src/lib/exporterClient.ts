@@ -131,6 +131,7 @@ async function waitQueueBelow(
   abortSignal?: AbortSignal,
   getError?: () => Error | null,
   isClosed?: () => boolean,
+  encoder?: EventTarget,
 ): Promise<void> {
   while (getSize() > maxSize) {
     if (abortSignal?.aborted) {
@@ -139,7 +140,18 @@ async function waitQueueBelow(
     const err = getError?.();
     if (err) throw err;
     if (isClosed?.()) break;
-    await new Promise((r) => window.setTimeout(r, 4));
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(timer);
+        encoder?.removeEventListener('dequeue', done);
+        resolve();
+      };
+      const timer = window.setTimeout(done, 16);
+      encoder?.addEventListener('dequeue', done, { once: true });
+    });
   }
 }
 
@@ -235,6 +247,8 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
     beganExport = true;
 
     const frameDurationUs = Math.round(1_000_000 / fps);
+    let lastPct = -1;
+    let lastYieldAt = performance.now();
     for (let i = 0; i < totalFrames; i++) {
       if (opts.abortSignal?.aborted) {
         throw new Error('Exportación cancelada.');
@@ -252,13 +266,18 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
 
       await waitQueueBelow(
         () => videoEncoder!.encodeQueueSize,
-        4,
+        8,
         opts.abortSignal,
         () => encoderError,
         () => !videoEncoder || videoEncoder.state === 'closed',
+        videoEncoder,
       );
 
-      if (i % 3 === 0 || i === totalFrames - 1) {
+      const pct = Math.floor(((i + 1) / totalFrames) * 100);
+      const now = performance.now();
+      if (pct !== lastPct || now - lastYieldAt >= 60 || i === totalFrames - 1) {
+        lastPct = pct;
+        lastYieldAt = now;
         opts.onProgress({
           status: 'rendering',
           message: `Renderizando frame ${i + 1} / ${totalFrames}`,
@@ -306,6 +325,7 @@ async function runBrowserWebCodecsExport(opts: RunExportOptions): Promise<void> 
         opts.abortSignal,
         () => encoderError,
         () => !audioEncoder || audioEncoder.state === 'closed',
+        audioEncoder,
       );
     }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { resolveClientAudioUrl } from '../lib/audioUrl';
+import { getDecodedAudioBuffer } from '../lib/audioDecodeCache';
 
 interface WaveformPickerProps {
   audioUrl: string;
@@ -17,17 +17,8 @@ async function computePeaks(audioUrl: string, signal: AbortSignal): Promise<numb
   const cached = peaksCache.get(audioUrl);
   if (cached) return cached;
 
-  const res = await fetch(resolveClientAudioUrl(audioUrl), { signal });
-  if (!res.ok) return null;
-  const arrayBuf = await res.arrayBuffer();
+  const decoded = await getDecodedAudioBuffer(audioUrl, signal);
   if (signal.aborted) return null;
-
-  const AC =
-    window.OfflineAudioContext ||
-    (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext })
-      .webkitOfflineAudioContext;
-  const ctx = new AC(1, 1, 44100);
-  const decoded = await ctx.decodeAudioData(arrayBuf);
   const ch0 = decoded.getChannelData(0);
   const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : null;
   const blockSize = Math.max(1, Math.floor(ch0.length / BAR_COUNT));
