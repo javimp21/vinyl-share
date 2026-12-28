@@ -67,7 +67,7 @@ No key is required to run the app, play previews, upload local audio, customize 
 
 ## 24/7 Deployment (Docker + `yt-dlp`)
 
-The included `Dockerfile` bundles Node 22, `ffmpeg`, and `yt-dlp` so full YouTube audio extraction works 24/7 without keeping your PC turned on.
+The included `Dockerfile` bundles Node 22, `ffmpeg`, `yt-dlp`, `yt-dlp-ejs`, and the `bgutil` HTTP PO token provider so full YouTube audio extraction works 24/7 without keeping your PC turned on.
 
 ### Option 1: Hybrid (Vercel frontend + Docker audio worker)
 

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { getPotProviderBaseUrl, waitForPotProviderReady } from './potProvider.js';
 
 export interface SongVideo {
   id: string;
@@ -244,6 +245,32 @@ async function pruneYoutubeAudioCache(cacheDir: string, keepPath: string): Promi
   }
 }
 
+function isRetryableBotOrFormatError(stderr: string): boolean {
+  const lower = stderr.toLowerCase();
+  return (
+    lower.includes('sign in') ||
+    lower.includes('not a bot') ||
+    lower.includes('login') ||
+    lower.includes('cookies') ||
+    lower.includes('age') ||
+    lower.includes('requested format is not available') ||
+    lower.includes('only images are available')
+  );
+}
+
+async function cleanupTmpFiles(cacheDir: string, tmpPrefix: string): Promise<void> {
+  try {
+    const names = await readdir(cacheDir);
+    await Promise.all(
+      names
+        .filter((name) => name.startsWith(tmpPrefix))
+        .map((name) => unlink(join(cacheDir, name)).catch(() => {})),
+    );
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
 async function runYtDlpDownload(videoId: string, cacheDir: string, target: string): Promise<string> {
   const tmpPrefix = `yt-${videoId}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const tmpBase = join(cacheDir, tmpPrefix);
@@ -252,66 +279,154 @@ async function runYtDlpDownload(videoId: string, cacheDir: string, target: strin
   try {
     const cookiesPath = await resolveYoutubeCookiesPath(cacheDir);
     const proxyUrl = process.env.YOUTUBE_PROXY_URL?.trim();
-    const extractorArgs = process.env.YTDLP_EXTRACTOR_ARGS?.trim();
+    const explicitExtractorArgs = process.env.YTDLP_EXTRACTOR_ARGS?.trim();
+    const preferCookies = process.env.YOUTUBE_PREFER_COOKIES === '1';
+    const potReady = await waitForPotProviderReady(8_000);
+    const potBaseUrl = getPotProviderBaseUrl();
+    const potUrlArg =
+      potReady && potBaseUrl !== 'http://127.0.0.1:4416'
+        ? `youtubepot-bgutilhttp:base_url=${potBaseUrl}`
+        : undefined;
 
-    const startedAt = Date.now();
-    await new Promise<void>((resolve, reject) => {
-      let stderr = '';
-      let timedOut = false;
-      const args = [
-        '--no-playlist',
-        '--no-part',
-        '--no-warnings',
-        '--no-update',
-        '--no-check-formats',
-        '--socket-timeout', '15',
-        '--quiet',
-        '--js-runtimes', 'node',
-        '--concurrent-fragments', '4',
-        '--max-filesize', '30M',
-        '--match-filter', 'duration <= 900',
-        '-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
-        '-x',
-        '--audio-format', 'm4a',
-        '--audio-quality', '128K',
-      ];
-      if (cookiesPath) args.push('--cookies', cookiesPath);
-      if (proxyUrl) args.push('--proxy', proxyUrl);
-      if (extractorArgs) args.push('--extractor-args', extractorArgs);
-      args.push('-o', `${tmpBase}.%(ext)s`, `https://www.youtube.com/watch?v=${videoId}`);
-      const proc = spawn('yt-dlp', args, { windowsHide: true });
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          proc.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        console.warn('[yt-dlp] failed', videoId, 'timeout', `${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
-        reject(new Error('Tiempo agotado descargando el audio de YouTube.'));
-      }, YT_AUDIO_TIMEOUT_MS);
+    const attempts: Array<{ label: string; useCookies: boolean; extractorArgs?: string }> = [];
+    if (potReady && !preferCookies) {
+      attempts.push({ label: 'anon+pot:default', useCookies: false, extractorArgs: explicitExtractorArgs });
+      if (!explicitExtractorArgs) {
+        attempts.push({
+          label: 'anon+pot:mweb',
+          useCookies: false,
+          extractorArgs: 'youtube:player-client=mweb,tv,web_safari;fetch_pot=always',
+        });
+      }
+      if (cookiesPath) {
+        attempts.push({ label: 'cookies+pot', useCookies: true, extractorArgs: explicitExtractorArgs });
+      }
+    } else {
+      attempts.push({
+        label: cookiesPath ? 'cookies' : 'anon',
+        useCookies: Boolean(cookiesPath),
+        extractorArgs: explicitExtractorArgs,
+      });
+      if (cookiesPath) {
+        attempts.push({ label: 'anon-fallback', useCookies: false, extractorArgs: explicitExtractorArgs });
+      }
+    }
 
-      proc.stderr.on('data', (chunk: Buffer) => {
-        stderr = (stderr + chunk.toString()).slice(-1000);
-      });
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        console.warn('[yt-dlp] failed', videoId, 'spawn-error', err.message);
-        reject(new Error('No se pudo ejecutar yt-dlp en el servidor local.'));
-      });
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        if (timedOut) return;
-        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
-        if (code === 0) {
-          console.log('[yt-dlp] downloaded', videoId, `${elapsedSec}s`);
-          resolve();
-        } else {
-          console.warn('[yt-dlp] failed', videoId, code, `${elapsedSec}s`, stderr.trim());
-          reject(new Error(formatYtDlpError(stderr, code)));
-        }
-      });
-    });
+    const deadline = Date.now() + YT_AUDIO_TIMEOUT_MS;
+    let lastError: Error | null = null;
+
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      const remainingMs = deadline - Date.now();
+      if (i > 0) {
+        if (remainingMs < 15_000) break;
+        await cleanupTmpFiles(cacheDir, tmpPrefix);
+      }
+
+      const startedAt = Date.now();
+      const result = await new Promise<{ ok: true } | { ok: false; timedOut: boolean; stderr: string; error: Error }>(
+        (resolve) => {
+          let stderr = '';
+          let timedOut = false;
+          const args = [
+            '--no-playlist',
+            '--no-part',
+            '--no-warnings',
+            '--no-update',
+            '--no-check-formats',
+            '--socket-timeout', '15',
+            '--quiet',
+            '--js-runtimes', 'node',
+            '--concurrent-fragments', '4',
+            '--max-filesize', '30M',
+            '--match-filter', 'duration <= 900',
+            '-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
+            '-x',
+            '--audio-format', 'm4a',
+            '--audio-quality', '128K',
+          ];
+          if (attempt.useCookies && cookiesPath) args.push('--cookies', cookiesPath);
+          if (proxyUrl) args.push('--proxy', proxyUrl);
+          if (potUrlArg) args.push('--extractor-args', potUrlArg);
+          if (attempt.extractorArgs) args.push('--extractor-args', attempt.extractorArgs);
+          args.push('-o', `${tmpBase}.%(ext)s`, `https://www.youtube.com/watch?v=${videoId}`);
+
+          const proc = spawn('yt-dlp', args, { windowsHide: true });
+          const timer = setTimeout(() => {
+            timedOut = true;
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+            console.warn(
+              '[yt-dlp] attempt failed',
+              videoId,
+              `(${attempt.label})`,
+              'timeout',
+              `${((Date.now() - startedAt) / 1000).toFixed(2)}s`,
+            );
+            resolve({
+              ok: false,
+              timedOut: true,
+              stderr,
+              error: new Error('Tiempo agotado descargando el audio de YouTube.'),
+            });
+          }, Math.max(1_000, remainingMs));
+
+          proc.stderr.on('data', (chunk: Buffer) => {
+            stderr = (stderr + chunk.toString()).slice(-1000);
+          });
+          proc.on('error', (err) => {
+            clearTimeout(timer);
+            console.warn('[yt-dlp] attempt failed', videoId, `(${attempt.label})`, 'spawn-error', err.message);
+            resolve({
+              ok: false,
+              timedOut: false,
+              stderr,
+              error: new Error('No se pudo ejecutar yt-dlp en el servidor local.'),
+            });
+          });
+          proc.on('close', (code) => {
+            clearTimeout(timer);
+            if (timedOut) return;
+            const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
+            if (code === 0) {
+              console.log('[yt-dlp] downloaded', videoId, `(${attempt.label})`, `${elapsedSec}s`);
+              resolve({ ok: true });
+            } else {
+              console.warn(
+                '[yt-dlp] attempt failed',
+                videoId,
+                `(${attempt.label})`,
+                code,
+                `${elapsedSec}s`,
+                stderr.trim(),
+              );
+              resolve({
+                ok: false,
+                timedOut: false,
+                stderr,
+                error: new Error(formatYtDlpError(stderr, code)),
+              });
+            }
+          });
+        },
+      );
+
+      if (result.ok) {
+        lastError = null;
+        break;
+      }
+      lastError = result.error;
+      if (result.timedOut || !isRetryableBotOrFormatError(result.stderr)) {
+        throw result.error;
+      }
+    }
+
+    if (lastError) {
+      throw lastError;
+    }
 
     if (!existsSync(tmpOut) || statSync(tmpOut).size <= YT_AUDIO_MIN_BYTES) {
       throw new Error('El vídeo supera los 15 minutos o no tiene audio descargable.');
@@ -321,16 +436,7 @@ async function runYtDlpDownload(videoId: string, cacheDir: string, target: strin
     void pruneYoutubeAudioCache(cacheDir, target);
     return target;
   } finally {
-    try {
-      const names = await readdir(cacheDir);
-      await Promise.all(
-        names
-          .filter((name) => name.startsWith(tmpPrefix))
-          .map((name) => unlink(join(cacheDir, name)).catch(() => {})),
-      );
-    } catch {
-      // ignore cleanup errors
-    }
+    await cleanupTmpFiles(cacheDir, tmpPrefix);
   }
 }
 

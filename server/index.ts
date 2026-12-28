@@ -24,6 +24,7 @@ import {
   YOUTUBE_VIDEO_ID_RE,
 } from './youtube.js';
 import { verifyBearerSecret, verifyYoutubeAudioToken } from './youtubeAuth.js';
+import { isPotProviderReady, startPotProvider, stopPotProvider } from './potProvider.js';
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST?.trim() || '127.0.0.1';
@@ -99,6 +100,7 @@ function consumeYoutubeDownloadQuota(ip: string): boolean {
 await mkdir(EXPORTS_DIR, { recursive: true });
 await mkdir(CACHE_DIR, { recursive: true });
 void isYtDlpAvailable();
+startPotProvider();
 
 const app = express();
 if (IS_PROD) {
@@ -115,12 +117,17 @@ app.use(
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', async (_req, res) => {
+  const [youtubeAudio, potProvider] = await Promise.all([
+    isYtDlpAvailable(),
+    isPotProviderReady(),
+  ]);
   res.json({
     ok: true,
     service: 'vinyl-share-server',
     mode: IS_PROD ? 'production' : 'local',
     localExport: LOCAL_EXPORT_ENABLED,
-    youtubeAudio: await isYtDlpAvailable(),
+    youtubeAudio,
+    potProvider,
   });
 });
 
@@ -463,3 +470,12 @@ wss.on('connection', (ws) => {
 server.listen(PORT, HOST, () => {
   console.log(`[vinyl-share] Server listening on http://${HOST}:${PORT}`);
 });
+
+function shutdown(): void {
+  stopPotProvider();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
