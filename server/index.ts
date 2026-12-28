@@ -13,11 +13,20 @@ import {
   searchCatalog,
 } from './search.js';
 import { clearTavilyCache, lookupDiscogsReleaseById, lookupVinylPressing } from './discogs.js';
-import { fetchAllowedRemote, isAllowedRemoteUrl, RemoteFetchError } from './audio.js';
+import { fetchAllowedRemote, isAllowedRemoteUrl, probeAudioDuration, RemoteFetchError } from './audio.js';
 import { attachExportWebSocket } from './exporter.js';
-import { normalizeYoutubeQuery, searchSongVideos } from './youtube.js';
+import {
+  downloadYoutubeAudio,
+  isYoutubeAudioCached,
+  isYtDlpAvailable,
+  normalizeYoutubeQuery,
+  searchSongVideos,
+  YOUTUBE_VIDEO_ID_RE,
+} from './youtube.js';
+import { verifyBearerSecret, verifyYoutubeAudioToken } from './youtubeAuth.js';
 
 const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST?.trim() || '127.0.0.1';
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = join(ROOT_DIR, 'dist');
 const ENV_PATH = join(ROOT_DIR, '.env');
@@ -44,22 +53,87 @@ if (existsSync(ENV_PATH)) {
   }
 }
 
+const IS_PROD = process.env.NODE_ENV === 'production' || HOST === '0.0.0.0';
+const ALLOW_LOCAL_TOKEN_EDIT = !IS_PROD;
+const LOCAL_EXPORT_ENABLED = !IS_PROD || process.env.LOCAL_EXPORT === '1';
+const WORKER_ONLY = process.env.WORKER_ONLY === '1';
+const YOUTUBE_AUDIO_SECRET = process.env.YOUTUBE_AUDIO_SECRET?.trim() || '';
+const EXTRA_CORS_ORIGINS = new Set(
+  (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
+function isAllowedCorsOrigin(origin?: string): boolean {
+  if (!origin) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  return EXTRA_CORS_ORIGINS.has(origin);
+}
+
+const YT_RATE_WINDOW_MS = 10 * 60 * 1000;
+const YT_RATE_MAX_DOWNLOADS = 30;
+const ytRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function consumeYoutubeDownloadQuota(ip: string): boolean {
+  const now = Date.now();
+  if (ytRateBuckets.size > 200) {
+    for (const [k, entry] of ytRateBuckets.entries()) {
+      if (entry.resetAt <= now) ytRateBuckets.delete(k);
+    }
+  }
+  const existing = ytRateBuckets.get(ip);
+  if (!existing || existing.resetAt <= now) {
+    ytRateBuckets.set(ip, { count: 1, resetAt: now + YT_RATE_WINDOW_MS });
+    return true;
+  }
+  if (existing.count >= YT_RATE_MAX_DOWNLOADS) {
+    return false;
+  }
+  existing.count++;
+  return true;
+}
+
 await mkdir(EXPORTS_DIR, { recursive: true });
 await mkdir(CACHE_DIR, { recursive: true });
+const youtubeAudioAvailable = await isYtDlpAvailable();
 
 const app = express();
-app.use(cors({ origin: /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/ }));
+if (IS_PROD) {
+  app.set('trust proxy', 1);
+}
+app.use(
+  cors({
+    origin: (origin, cb) => cb(null, isAllowedCorsOrigin(origin)),
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Range', 'Authorization'],
+    exposedHeaders: ['Content-Length', 'Content-Range', 'Accept-Ranges'],
+  }),
+);
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'vinyl-share-server', mode: 'local', localExport: true });
+  res.json({
+    ok: true,
+    service: 'vinyl-share-server',
+    mode: IS_PROD ? 'production' : 'local',
+    localExport: LOCAL_EXPORT_ENABLED,
+    youtubeAudio: youtubeAudioAvailable,
+  });
 });
 
 app.get('/api/discogs-status', (_req, res) => {
-  res.json({ configured: Boolean(process.env.DISCOGS_TOKEN?.trim()), editable: true });
+  res.json({
+    configured: Boolean(process.env.DISCOGS_TOKEN?.trim()),
+    editable: ALLOW_LOCAL_TOKEN_EDIT,
+  });
 });
 
 app.post('/api/discogs-token', async (req, res) => {
+  if (!ALLOW_LOCAL_TOKEN_EDIT) {
+    res.status(403).json({ ok: false, error: 'Edición de tokens deshabilitada en producción.' });
+    return;
+  }
   const raw = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
   if (!raw || /[\r\n\s]/.test(raw) || raw.length < 16) {
     res.status(400).json({ ok: false, error: 'Token de Discogs inválido.' });
@@ -80,10 +154,17 @@ app.post('/api/discogs-token', async (req, res) => {
 });
 
 app.get('/api/tavily-status', (_req, res) => {
-  res.json({ configured: Boolean(process.env.TAVILY_API_KEY?.trim()), editable: true });
+  res.json({
+    configured: Boolean(process.env.TAVILY_API_KEY?.trim()),
+    editable: ALLOW_LOCAL_TOKEN_EDIT,
+  });
 });
 
 app.post('/api/tavily-token', async (req, res) => {
+  if (!ALLOW_LOCAL_TOKEN_EDIT) {
+    res.status(403).json({ ok: false, error: 'Edición de tokens deshabilitada en producción.' });
+    return;
+  }
   const raw = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
   if (!raw || /[\r\n\s]/.test(raw) || raw.length < 16) {
     res.status(400).json({ ok: false, error: 'API key de Tavily inválida.' });
@@ -131,6 +212,91 @@ app.get('/api/youtube', async (req, res) => {
   } catch (err) {
     console.error('[api/youtube]', err);
     res.status(502).json({ videos: [] });
+  }
+});
+
+app.get('/api/youtube-audio', async (req, res) => {
+  const v = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  if (!YOUTUBE_VIDEO_ID_RE.test(v)) {
+    res.status(400).json({ ok: false, error: 'ID de vídeo inválido.' });
+    return;
+  }
+  if (!youtubeAudioAvailable) {
+    res.status(501).json({ ok: false, error: 'yt-dlp no está instalado en el servidor local.' });
+    return;
+  }
+
+  const isPrepare = req.query.prepare === '1';
+  if (YOUTUBE_AUDIO_SECRET) {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+    const hasBearer = verifyBearerSecret(authHeader, YOUTUBE_AUDIO_SECRET);
+    if (isPrepare) {
+      if (!hasBearer) {
+        res.status(403).json({ ok: false, error: 'No autorizado.' });
+        return;
+      }
+    } else {
+      const exp = typeof req.query.exp === 'string' ? req.query.exp : '';
+      const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+      if (!hasBearer && !verifyYoutubeAudioToken(v, exp, sig, YOUTUBE_AUDIO_SECRET)) {
+        res.status(403).json({ ok: false, error: 'Enlace caducado o no autorizado.' });
+        return;
+      }
+    }
+  } else if (IS_PROD) {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (origin) {
+      let allowed = isAllowedCorsOrigin(origin);
+      if (!allowed) {
+        try {
+          const reqHost = typeof req.headers.host === 'string' ? req.headers.host.toLowerCase() : '';
+          allowed = Boolean(reqHost && new URL(origin).host.toLowerCase() === reqHost);
+        } catch {
+          allowed = false;
+        }
+      }
+      if (!allowed) {
+        res.status(403).json({ ok: false, error: 'Origen no permitido.' });
+        return;
+      }
+    }
+  }
+
+  if (!isYoutubeAudioCached(v, CACHE_DIR)) {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!consumeYoutubeDownloadQuota(ip)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Demasiadas descargas seguidas. Espera unos minutos.',
+      });
+      return;
+    }
+  }
+
+  try {
+    const filePath = await downloadYoutubeAudio(v, CACHE_DIR);
+    if (isPrepare) {
+      const durationSec = await probeAudioDuration(filePath);
+      res.json({
+        ok: true,
+        videoId: v,
+        url: `/api/youtube-audio?v=${v}`,
+        durationSec,
+      });
+      return;
+    }
+    res.setHeader('Content-Type', 'audio/mp4');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.sendFile(filePath);
+  } catch (err) {
+    console.error('[api/youtube-audio]', err);
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo obtener el audio de YouTube.',
+    });
   }
 });
 
@@ -265,7 +431,7 @@ app.get('/api/exports/:filename', (req, res) => {
   res.sendFile(filePath);
 });
 
-if (existsSync(join(DIST_DIR, 'index.html'))) {
+if (!WORKER_ONLY && existsSync(join(DIST_DIR, 'index.html'))) {
   app.use(express.static(DIST_DIR));
   app.use((req, res, next) => {
     if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.startsWith('/ws/')) {
@@ -280,9 +446,13 @@ const server = createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws/export' });
 
 wss.on('connection', (ws) => {
+  if (!LOCAL_EXPORT_ENABLED) {
+    ws.close(1008, 'Local FFmpeg export disabled');
+    return;
+  }
   attachExportWebSocket(ws, EXPORTS_DIR, CACHE_DIR);
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[vinyl-share] Server listening on http://127.0.0.1:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`[vinyl-share] Server listening on http://${HOST}:${PORT}`);
 });

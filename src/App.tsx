@@ -14,12 +14,18 @@ import { probeBrowserAudioDuration, readBasicId3Tags } from './lib/id3Reader';
 import { buildVinylFromPalette, extractCoverPalette, type CoverPalette } from './lib/palette';
 import { deriveRoomTheme } from './lib/roomTheme';
 import { cleanTitle } from './lib/caption';
-import { computeRigState, getTimelineMarkers, nonMusicDuration } from './lib/timeline';
+import {
+  computeRigState,
+  DEFAULT_PLAY_DURATION,
+  getTimelineMarkers,
+  MAX_PLAY_DURATION,
+  nonMusicDuration,
+} from './lib/timeline';
 import type { StageCaptureController } from './lib/exporterClient';
 import { LiveDeck } from './lib/liveDeck';
 import { beginLogin, completeLogin, isTvOffered, readTokens, SPOTIFY_CLIENT_ID } from './lib/spotify';
 import { useTvSession } from './lib/useTvSession';
-import { trackFromVideo } from './lib/youtube';
+import { pickSongVideo, searchSongVideos, trackFromVideo } from './lib/youtube';
 import { buildShareUrl, parseShareUrl } from './lib/shareUrl';
 import { fetchVinylSuggestion, seedFor, vinylFromSuggestion } from './lib/vinylLook';
 import type {
@@ -80,6 +86,11 @@ export default function App() {
   const [tavilyConfigured, setTavilyConfigured] = useState(false);
   const [canEditTavilyToken, setCanEditTavilyToken] = useState(false);
   const [localExportAvailable, setLocalExportAvailable] = useState(false);
+  const [youtubeAudioAvailable, setYoutubeAudioAvailable] = useState(false);
+  const [ytAudio, setYtAudio] = useState<{ videoId: string; url: string; durationSec: number } | null>(null);
+  const [ytAudioStatus, setYtAudioStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [ytAudioError, setYtAudioError] = useState<string | null>(null);
+  const [ytRetryNonce, setYtRetryNonce] = useState(0);
 
   const [sceneConfig, setSceneConfig] = useState<SceneConfig>({
     handStyle: 'natural',
@@ -94,7 +105,7 @@ export default function App() {
     fastIntro: false,
   });
 
-  const [playDuration, setPlayDuration] = useState(14);
+  const [playDuration, setPlayDuration] = useState(DEFAULT_PLAY_DURATION);
   const [previewDuration, setPreviewDuration] = useState(29.5);
   const [localAudio, setLocalAudio] = useState<{ url: string; name: string; durationSec: number } | null>(null);
   const [audioStartOffset, setAudioStartOffset] = useState(0);
@@ -132,6 +143,11 @@ export default function App() {
   const localCoverBlobUrlRef = useRef<string | null>(null);
   const exportBlobUrlRef = useRef<string | null>(null);
   const shareHydratedRef = useRef(false);
+  const resolvedVideoIdsRef = useRef<Map<string, string>>(new Map());
+  const ytAudioRef = useRef(ytAudio);
+  ytAudioRef.current = ytAudio;
+  const ytAudioStatusRef = useRef(ytAudioStatus);
+  ytAudioStatusRef.current = ytAudioStatus;
 
   const revokeLocalBlobUrl = useCallback(() => {
     if (localBlobUrlRef.current) {
@@ -196,9 +212,26 @@ export default function App() {
     exportProgress.status === 'rendering' ||
     exportProgress.status === 'encoding';
 
+  const waitingForYoutubeAudio =
+    !live && !localAudio && youtubeAudioAvailable && Boolean(selectedTrack) && ytAudioStatus === 'loading';
+  const activeAudioUrl =
+    localAudio?.url || ytAudio?.url || (waitingForYoutubeAudio ? '' : selectedTrack?.previewUrl || '');
+  const effectiveAudioDuration = localAudio?.durationSec ?? ytAudio?.durationSec ?? previewDuration;
+  const maxPlayDuration = activeAudioUrl
+    ? Math.max(6, Math.min(MAX_PLAY_DURATION, Math.floor(effectiveAudioDuration)))
+    : 24;
+
   const timelineConfig = useMemo(
-    () => ({ playDuration, fps: 30, fastIntro: sceneConfig.fastIntro }),
-    [playDuration, sceneConfig.fastIntro],
+    () => ({
+      playDuration,
+      fps: 30,
+      fastIntro: sceneConfig.fastIntro,
+      trackIndex: queue.length > 1 ? queueIndex : undefined,
+      trackCount: queue.length > 1 ? queue.length : undefined,
+      audioStartOffset,
+      audioDuration: effectiveAudioDuration,
+    }),
+    [playDuration, sceneConfig.fastIntro, queue.length, queueIndex, audioStartOffset, effectiveAudioDuration],
   );
   const markers = useMemo(() => getTimelineMarkers(timelineConfig), [timelineConfig]);
   const rigSnapshot = useMemo(
@@ -206,13 +239,17 @@ export default function App() {
     [displayTime, timelineConfig, sceneConfig.cameraMode],
   );
 
-  const activeAudioUrl = localAudio?.url || selectedTrack?.previewUrl || '';
-  const effectiveAudioDuration = localAudio?.durationSec ?? previewDuration;
-
   const maxAudioStartOffset = useMemo(
     () => (activeAudioUrl ? Math.max(0, Math.floor(effectiveAudioDuration - playDuration)) : 0),
     [activeAudioUrl, effectiveAudioDuration, playDuration],
   );
+
+  // Clamp play duration whenever available audio length drops (e.g. fallback to 30s preview)
+  useEffect(() => {
+    if (activeAudioUrl && playDuration > maxPlayDuration) {
+      setPlayDuration(maxPlayDuration);
+    }
+  }, [activeAudioUrl, playDuration, maxPlayDuration]);
 
   // Clamp audio start offset whenever duration or playDuration shrinks available headroom
   useEffect(() => {
@@ -225,8 +262,11 @@ export default function App() {
   useEffect(() => {
     void fetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { localExport?: boolean } | null) => {
-        if (d) setLocalExportAvailable(Boolean(d.localExport));
+      .then((d: { localExport?: boolean; youtubeAudio?: boolean } | null) => {
+        if (d) {
+          setLocalExportAvailable(Boolean(d.localExport));
+          setYoutubeAudioAvailable(Boolean(d.youtubeAudio));
+        }
       })
       .catch(() => {});
     void fetch('/api/discogs-status')
@@ -270,6 +310,95 @@ export default function App() {
     // Skip downloading 30s preview audio while FullSong/TvMode owns playback
     audioRef.current?.loadTrack(live ? '' : activeAudioUrl);
   }, [activeAudioUrl, live]);
+
+  // Prepare full YouTube audio in the editor when running locally with yt-dlp
+  useEffect(() => {
+    if (localAudio || !selectedTrack) {
+      setYtAudio(null);
+      setYtAudioStatus('idle');
+      setYtAudioError(null);
+      return;
+    }
+    if (live || !youtubeAudioAvailable) return;
+
+    const trackId = selectedTrack.id;
+    const trackTitle = selectedTrack.title;
+    const trackArtist = selectedTrack.artist;
+    const knownVid = selectedTrack.videoId || resolvedVideoIdsRef.current.get(trackId);
+    if (
+      knownVid &&
+      ytAudioRef.current?.videoId === knownVid &&
+      ytAudioStatusRef.current === 'ready'
+    ) {
+      return;
+    }
+
+    const ac = new AbortController();
+    let cancelled = false;
+    setYtAudio(null);
+    setYtAudioStatus('loading');
+    setYtAudioError(null);
+
+    void (async () => {
+      try {
+        let vid = knownVid;
+        if (!vid) {
+          const found = await searchSongVideos(`${trackArtist} ${trackTitle}`.trim());
+          if (cancelled) return;
+          const pick = pickSongVideo(found, trackTitle, trackArtist);
+          if (!pick) {
+            setYtAudioStatus('error');
+            setYtAudioError('No se encontró esta canción en YouTube.');
+            return;
+          }
+          vid = pick.id;
+          resolvedVideoIdsRef.current.set(trackId, vid);
+        }
+
+        const res = await fetch(`/api/youtube-audio?v=${encodeURIComponent(vid)}&prepare=1`, {
+          signal: ac.signal,
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          url?: string;
+          durationSec?: number;
+          error?: string;
+        } | null;
+        if (cancelled) return;
+        if (
+          !res.ok ||
+          !data?.ok ||
+          !data.url ||
+          !Number.isFinite(data.durationSec) ||
+          (data.durationSec ?? 0) <= 1
+        ) {
+          setYtAudioStatus('error');
+          setYtAudioError(data?.error || 'No se pudo descargar el audio de YouTube.');
+          return;
+        }
+        setYtAudio({ videoId: vid, url: data.url, durationSec: data.durationSec! });
+        setYtAudioStatus('ready');
+      } catch (err) {
+        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        setYtAudioStatus('error');
+        setYtAudioError('No se pudo obtener el audio de YouTube.');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
+  }, [
+    live,
+    localAudio,
+    selectedTrack?.id,
+    selectedTrack?.videoId,
+    selectedTrack?.title,
+    selectedTrack?.artist,
+    youtubeAudioAvailable,
+    ytRetryNonce,
+  ]);
 
   // Sync preview audio whenever playback state/time updates
   useEffect(() => {
@@ -573,6 +702,10 @@ export default function App() {
         name: file.name,
         durationSec: durationSec > 1 ? durationSec : 180,
       });
+      setYtAudio(null);
+      setYtAudioStatus('idle');
+      setYtAudioError(null);
+      setPlayDuration(DEFAULT_PLAY_DURATION);
       setAudioStartOffset(0);
       audioRef.current?.resetTriggers();
 
@@ -652,11 +785,26 @@ export default function App() {
     setFullDeck(new LiveDeck());
     setFullOpen(true);
   }, []);
+  const handleFullVideoResolved = useCallback((trackId: string, videoId: string) => {
+    if (trackId && videoId) resolvedVideoIdsRef.current.set(trackId, videoId);
+  }, []);
+
   const closeFull = useCallback(() => {
     exitNativeFullscreen();
     stageRef.current?.resetOrbit(true);
+    if (selectedTrack) {
+      const resolved = resolvedVideoIdsRef.current.get(selectedTrack.id);
+      if (resolved && resolved !== selectedTrack.videoId) {
+        setSelectedTrack((prev) =>
+          prev && prev.id === selectedTrack.id ? { ...prev, videoId: resolved } : prev,
+        );
+        setQueue((prev) =>
+          prev.map((t) => (t.id === selectedTrack.id ? { ...t, videoId: resolved } : t)),
+        );
+      }
+    }
     setFullOpen(false);
-  }, [exitNativeFullscreen]);
+  }, [exitNativeFullscreen, selectedTrack]);
 
   const handleSelectTrack = useCallback(
     async (
@@ -670,6 +818,10 @@ export default function App() {
       revokeLocalBlobUrl();
       setSelectedTrack(track);
       setLocalAudio(null);
+      setYtAudio(null);
+      setYtAudioStatus('idle');
+      setYtAudioError(null);
+      setPlayDuration(DEFAULT_PLAY_DURATION);
       setAudioStartOffset(0);
       setPreviewDuration(29.5);
       setDetectedVariants([]);
@@ -723,6 +875,10 @@ export default function App() {
         // Same physical LP: keep the record on the platter and just hop the needle to the new groove
         setSelectedTrack(next);
         setLocalAudio(null);
+        setYtAudio(null);
+        setYtAudioStatus('idle');
+        setYtAudioError(null);
+        setPlayDuration(DEFAULT_PLAY_DURATION);
         setAudioStartOffset(0);
         setPreviewDuration(29.5);
         replaceExportProgress(IDLE_EXPORT);
@@ -882,7 +1038,7 @@ export default function App() {
   };
 
   const handleExport = async () => {
-    if (!stageRef.current) return;
+    if (!stageRef.current || waitingForYoutubeAudio) return;
     setIsPlaying(false);
     audioRef.current?.stopMusic();
     const controller = new AbortController();
@@ -922,8 +1078,13 @@ export default function App() {
 
   const copyShareLink = useCallback(async (): Promise<boolean> => {
     if (!selectedTrack) return false;
+    const resolvedVid = selectedTrack.videoId || resolvedVideoIdsRef.current.get(selectedTrack.id);
+    const effectiveTrack =
+      resolvedVid && resolvedVid !== selectedTrack.videoId
+        ? { ...selectedTrack, videoId: resolvedVid }
+        : selectedTrack;
     const url = buildShareUrl({
-      track: selectedTrack,
+      track: effectiveTrack,
       vinylConfig,
       sceneConfig,
       roomPick,
@@ -1222,10 +1383,12 @@ export default function App() {
 
       {fullOpen && selectedTrack && (
         <FullSong
+          trackId={selectedTrack.id}
           title={title}
           artist={selectedTrack.artist}
           albumName={selectedTrack.album || undefined}
           chosenId={selectedTrack.videoId}
+          onVideoIdResolved={handleFullVideoResolved}
           queue={queue}
           trackIndex={queueIndex}
           trackCount={queue.length}
@@ -1396,6 +1559,7 @@ export default function App() {
                     sceneConfig={sceneConfig}
                     onSceneConfigChange={patchScene}
                     playDuration={playDuration}
+                    maxPlayDuration={maxPlayDuration}
                     onPlayDurationChange={(sec) => {
                       setPlayDuration(sec);
                       if (timeRef.current > sec + nonMusicDuration(sceneConfig.fastIntro)) {
@@ -1410,6 +1574,11 @@ export default function App() {
                     maxAudioStartOffset={maxAudioStartOffset}
                     onAudioStartOffsetChange={setAudioStartOffset}
                     localAudio={localAudio}
+                    ytAudio={ytAudio ? { durationSec: ytAudio.durationSec } : null}
+                    ytAudioStatus={ytAudioStatus}
+                    ytAudioError={ytAudioError}
+                    youtubeAudioAvailable={youtubeAudioAvailable}
+                    onRetryYoutubeAudio={() => setYtRetryNonce((n) => n + 1)}
                     hasClip={Boolean(selectedTrack?.previewUrl)}
                     onUpload={handleUpload}
                     onClearLocalAudio={handleClearLocalAudio}
@@ -1422,6 +1591,7 @@ export default function App() {
             <ExportDock
               progress={exportProgress}
               hasAudio={Boolean(activeAudioUrl)}
+              loadingAudio={waitingForYoutubeAudio}
               onGoToVideo={() => setTab('video')}
               onCopyLink={selectedTrack ? copyShareLink : undefined}
               onExport={() => void handleExport()}

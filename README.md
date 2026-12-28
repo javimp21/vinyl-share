@@ -19,7 +19,7 @@ Built because X/Twitter stopped showing playable Spotify previews.
   - Perceptual **cover-palette fallback** when no pressing data is available.
 - **4-mode center label**: `Real` (cropped from the real vinyl photo when available, falling back to cover art), `Portada`, `Negro`, or `Blanco`.
 - **Local full-audio upload**: Upload your own `MP3`, `WAV`, `M4A`, `FLAC`, `OGG`, or `AAC` file to pick any timestamp (with an interactive waveform scrubber). Reads ID3v2 tags + embedded `APIC` cover art directly in the browser, with filename cleanup + catalog lookup to auto-populate cover art, caption metadata, and Discogs vinyl lookup.
-- **Full songs & album mode with YouTube**: choosing a song plays it whole from the official YouTube player, which stays out of the picture, so there is only the turntable. Choose **Poner álbum entero** to ride an album track by track across the grooves with prev/next controls and auto-advance. Phones ask for a first tap: the play button on the turntable lets it through to the player. Tap the screen for the bar: the needle follows it to any part. The **YouTube** filter chip finds what the catalogue does not have. `Crear vídeo` opens the editor and `Cambiar` jumps back to search. YouTube asks for a player that is always in sight and may block a site that hides it. It is for listening: YouTube audio cannot go into the exported MP4.
+- **Full songs & album mode with YouTube**: choosing a song plays it whole from the official YouTube player, which stays out of the picture, so there is only the turntable. Choose **Poner álbum entero** to ride an album track by track across the grooves with prev/next controls and auto-advance. Phones ask for a first tap: the play button on the turntable lets it through to the player. Tap the screen for the bar: the needle follows it to any part. The **YouTube** filter chip finds what the catalogue does not have. `Crear vídeo` opens the editor and `Cambiar` jumps back to search. YouTube asks for a player that is always in sight and may block a site that hides it. When running locally (with `yt-dlp`) or deployed with the 24/7 Docker worker, full YouTube audio can also be loaded into the editor and exported into the MP4; on Vercel alone it falls back to the 30 s preview or an uploaded file.
 - **Shareable links**: copy a compact URL (`?q=...&v=...`) to open the same track, vinyl finish, and room color directly in the browser.
 - **TV mode with Spotify** (optional, needs Spotify Premium): the page becomes a Spotify speaker called `Vinyl Share`. Pick it from the Spotify app, or tap `Traer la música`, and the full song plays with nothing on screen but the turntable: the needle rides the whole track, lifts on pause and seeks, and the record is swapped when the album changes. Move the mouse for the sleeve, title and full-screen buttons. Keys: space or Enter to pause, left and right arrows to change song, Esc to leave.
 - **Deterministic MP4 export**: Frame-by-frame WebGL capture encoded in the browser with **WebCodecs** (or piped over WebSocket into local **FFmpeg** as a fallback), with the song title rendered inside the scene, mixed with synthesized turntable foley (`START` click, needle drop/lift, vinyl settle) and encoded as `yuv420p` H.264 + AAC (`30 fps`, `1:1`, `4:5`, or `9:16`, optional **Entrada rápida** ~2 s needle-drop intro, at 720p, 1080p or 1440p).
@@ -64,6 +64,28 @@ You can configure these either inside a local `.env` file (see `.env.example`) o
 - `VITE_SPOTIFY_CLIENT_ID` — shows the `Modo tele` button. Create an app at https://developer.spotify.com/dashboard and add `http://127.0.0.1:5173/` as a redirect URI (Spotify rejects `localhost`). It is a public ID: the login uses PKCE, so there is no secret to store. Spotify only lets in the owner of the app and up to 5 more users added in its dashboard. On a public site the button stays hidden until someone comes in through `/?tv`. This one can only be set in `.env` (or in the build command of `vercel.json`), and Vite reads it at start and build time.
 
 No key is required to run the app, play previews, upload local audio, customize vinyl colors, or export MP4s.
+
+## 24/7 Deployment (Docker + `yt-dlp`)
+
+The included `Dockerfile` bundles Node 22, `ffmpeg`, and `yt-dlp` so full YouTube audio extraction works 24/7 without keeping your PC turned on.
+
+### Option 1: Hybrid (Vercel frontend + Docker audio worker)
+
+Keeps your existing Vercel domain (and the iOS app URL) intact while streaming `.m4a` files directly from the worker with signed HMAC URLs (bypassing Vercel's 4.5 MB serverless limit):
+
+1. Deploy this repo to Railway, Fly.io, Render, or a VPS using `Dockerfile`.
+2. Set these env vars on the worker:
+   - `YOUTUBE_AUDIO_SECRET=<long-random-secret>`
+   - `CORS_ORIGIN=https://vinyl-share-theta.vercel.app`
+   - `WORKER_ONLY=1`
+   - Optional if YouTube blocks the datacenter IP: `YOUTUBE_COOKIES_B64` (base64 of a Netscape `cookies.txt`), `YOUTUBE_PROXY_URL`, or `YTDLP_EXTRACTOR_ARGS`.
+3. Set these env vars on Vercel and redeploy:
+   - `YOUTUBE_AUDIO_WORKER_URL=https://<your-worker-domain>`
+   - `YOUTUBE_AUDIO_SECRET=<same-secret>`
+
+### Option 2: All-in-one Docker
+
+Deploy the `Dockerfile` directly without Vercel (omit `WORKER_ONLY` so the server also serves `dist/`). Set `DISCOGS_TOKEN`, `TAVILY_API_KEY`, and `YOUTUBE_API_KEY` as needed; token editing endpoints are automatically disabled in production.
 
 ## iPhone App (beta)
 

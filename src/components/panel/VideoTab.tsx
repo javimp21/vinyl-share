@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { FileAudio, X } from 'lucide-react';
+import { FileAudio, X, Youtube } from 'lucide-react';
 import type { AspectPreset, SceneConfig, VideoQuality } from '../../types';
 import { estimateSizeMb, VIDEO_QUALITIES } from '../../lib/videoQuality';
 import { WaveformPicker } from '../WaveformPicker';
@@ -9,6 +9,7 @@ export interface VideoTabProps {
   sceneConfig: SceneConfig;
   onSceneConfigChange: (patch: Partial<SceneConfig>) => void;
   playDuration: number;
+  maxPlayDuration: number;
   onPlayDurationChange: (sec: number) => void;
   totalDuration: number;
   audioUrl: string;
@@ -17,6 +18,11 @@ export interface VideoTabProps {
   maxAudioStartOffset: number;
   onAudioStartOffsetChange: (sec: number) => void;
   localAudio: { name: string; durationSec: number } | null;
+  ytAudio: { durationSec: number } | null;
+  ytAudioStatus: 'idle' | 'loading' | 'ready' | 'error';
+  ytAudioError: string | null;
+  youtubeAudioAvailable: boolean;
+  onRetryYoutubeAudio: () => void;
   /** The song brings a clip for the video */
   hasClip: boolean;
   onUpload: (file: File) => void;
@@ -30,10 +36,15 @@ export function formatClock(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function formatLength(sec: number): string {
+  return sec < 60 ? `${Math.round(sec)} s` : formatClock(sec);
+}
+
 export const VideoTab: React.FC<VideoTabProps> = ({
   sceneConfig,
   onSceneConfigChange,
   playDuration,
+  maxPlayDuration,
   onPlayDurationChange,
   totalDuration,
   audioUrl,
@@ -42,6 +53,11 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   maxAudioStartOffset,
   onAudioStartOffsetChange,
   localAudio,
+  ytAudio,
+  ytAudioStatus,
+  ytAudioError,
+  youtubeAudioAvailable,
+  onRetryYoutubeAudio,
   hasClip,
   onUpload,
   onClearLocalAudio,
@@ -49,6 +65,21 @@ export const VideoTab: React.FC<VideoTabProps> = ({
   uploadError,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
+  const clampedPlay = Math.min(playDuration, maxPlayDuration);
+  const minPlay = Math.min(8, maxPlayDuration);
+  const presets: Array<[number, string, boolean]> = [];
+  if (maxPlayDuration > 15) {
+    for (const [sec, label] of [
+      [15, '15 s'],
+      [30, '30 s'],
+      [60, '1 min'],
+    ] as Array<[number, string]>) {
+      if (sec < maxPlayDuration - 2) presets.push([sec, label, false]);
+    }
+    if (audioUrl) {
+      presets.push([maxPlayDuration, 'Entera', true]);
+    }
+  }
   return (
     <>
       <section className="field">
@@ -117,17 +148,41 @@ export const VideoTab: React.FC<VideoTabProps> = ({
 
       <Slider
         label="Música"
-        value={playDuration}
-        min={8}
-        max={24}
-        display={`${playDuration} s de ${Math.round(totalDuration)} s de vídeo`}
+        value={clampedPlay}
+        min={minPlay}
+        max={maxPlayDuration}
+        display={`${formatLength(clampedPlay)} de ${formatLength(totalDuration)} de vídeo`}
         onChange={onPlayDurationChange}
       />
+      {presets.length > 1 && (
+        <div className="segmented duration-presets" role="radiogroup" aria-label="Duración rápida">
+          {presets.map(([sec, label, isFull]) => (
+            <button
+              key={label}
+              type="button"
+              role="radio"
+              aria-checked={clampedPlay === sec}
+              onClick={() => {
+                onPlayDurationChange(sec);
+                if (isFull) onAudioStartOffsetChange(0);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {clampedPlay > 60 && (
+        <p className="note">
+          Los vídeos largos tardan más en renderizarse y ocupan unos{' '}
+          {Math.round(estimateSizeMb(sceneConfig.quality, totalDuration))} MB.
+        </p>
+      )}
       {audioUrl && (
         <WaveformPicker
           audioUrl={audioUrl}
           durationSec={audioDurationSec}
-          playDuration={playDuration}
+          playDuration={clampedPlay}
           startOffset={Math.min(audioStartOffset, maxAudioStartOffset)}
           maxStartOffset={maxAudioStartOffset}
           onStartOffsetChange={onAudioStartOffsetChange}
@@ -156,11 +211,42 @@ export const VideoTab: React.FC<VideoTabProps> = ({
           </div>
         ) : (
           <>
-            <p className="note">
-              {hasClip
-                ? 'El vídeo solo puede llevar unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.'
-                : 'El vídeo de esta canción sale sin música. Sube tu archivo para que la lleve.'}
-            </p>
+            {ytAudioStatus === 'loading' ? (
+              <div className="file">
+                <Spinner size={18} />
+                <span className="row-text">
+                  <b>Canción entera de YouTube</b>
+                  <small>Descargando audio…</small>
+                </span>
+              </div>
+            ) : ytAudio ? (
+              <div className="file">
+                <Youtube size={18} aria-hidden="true" />
+                <span className="row-text">
+                  <b>Canción entera de YouTube</b>
+                  <small>{formatClock(ytAudio.durationSec)} · elige cualquier momento</small>
+                </span>
+              </div>
+            ) : ytAudioStatus === 'error' ? (
+              <>
+                <p className="note">
+                  {ytAudioError || 'No se pudo cargar el audio de YouTube.'}
+                  {hasClip ? ' Usando preview de 30 s.' : ' Sube tu archivo para que lleve música.'}
+                </p>
+                {youtubeAudioAvailable && (
+                  <button type="button" className="btn btn-quiet" onClick={onRetryYoutubeAudio}>
+                    <Youtube size={18} aria-hidden="true" />
+                    Reintentar YouTube
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="note">
+                {hasClip
+                  ? 'En la web pública el vídeo solo puede llevar unos 30 s de la canción. Con tu archivo puedes elegir cualquier momento.'
+                  : 'El vídeo de esta canción sale sin música. Sube tu archivo para que la lleve.'}
+              </p>
+            )}
             <input
               ref={fileRef}
               type="file"

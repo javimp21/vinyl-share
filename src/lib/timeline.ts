@@ -65,6 +65,9 @@ export const ARM_YAW_REST = -0.04; // rests cleanly over arm-rest clip, tip abov
 export const ARM_YAW_LEAD_IN = solveArmYawForGrooveRadius(1.37);
 export const ARM_YAW_INNER = solveArmYawForGrooveRadius(0.76);
 
+export const DEFAULT_PLAY_DURATION = 15;
+export const MAX_PLAY_DURATION = 600;
+
 // Calmer, readable visual playback spin (~1 rev every 4.25s instead of dizzying 33⅓ real-time)
 export const OMEGA_VISUAL = 1.48;
 
@@ -96,7 +99,7 @@ const FLOOD_DELAY = 0.12;
 const FLOOD_DURATION = 2.1;
 
 export function getTimelineMarkers(cfg: TimelineConfig): TimelineMarkers {
-  const playDuration = Math.max(6, Math.min(26, cfg.playDuration || 14));
+  const playDuration = Math.max(6, Math.min(MAX_PLAY_DURATION, cfg.playDuration || DEFAULT_PLAY_DURATION));
   if (cfg.fastIntro) {
     const needleLiftTime = FAST_NEEDLE_DROP_TIME + playDuration;
     return {
@@ -114,6 +117,28 @@ export function getTimelineMarkers(cfg: TimelineConfig): TimelineMarkers {
     needleDropTime: INTRO_TIME + NEEDLE_DROP_TIME,
     needleLiftTime,
     totalDuration: needleLiftTime + RETURN_TAIL_DURATION,
+  };
+}
+
+export function getTrackGrooveYaws(cfg: TimelineConfig): { dropYaw: number; liftYaw: number } {
+  if (!(cfg.trackCount && cfg.trackCount > 1 && cfg.trackIndex !== undefined)) {
+    return { dropYaw: ARM_YAW_LEAD_IN, liftYaw: ARM_YAW_LEAD_IN };
+  }
+  const idx = Math.max(0, Math.min(cfg.trackCount - 1, cfg.trackIndex));
+  const playDur = Math.max(6, Math.min(MAX_PLAY_DURATION, cfg.playDuration || DEFAULT_PLAY_DURATION));
+  const startFrac =
+    cfg.audioDuration && cfg.audioDuration > 0
+      ? clamp01((cfg.audioStartOffset ?? 0) / cfg.audioDuration)
+      : 0;
+  const endFrac =
+    cfg.audioDuration && cfg.audioDuration > 0
+      ? clamp01(((cfg.audioStartOffset ?? 0) + playDur) / cfg.audioDuration)
+      : Math.min(1, playDur / 210);
+  const startProgress = (idx + startFrac) / cfg.trackCount;
+  const endProgress = (idx + Math.max(startFrac, endFrac)) / cfg.trackCount;
+  return {
+    dropYaw: lerp(ARM_YAW_LEAD_IN, ARM_YAW_INNER, startProgress),
+    liftYaw: lerp(ARM_YAW_LEAD_IN, ARM_YAW_INNER, endProgress),
   };
 }
 
@@ -201,9 +226,9 @@ function pchip(xs: number[], ys: number[], x: number): number {
   );
 }
 
-function buildShots(liftTime: number, endTime: number): Shot[] {
-  const stylusX = ARM_PIVOT_POS[0] + ARM_EFFECTIVE_LENGTH * Math.sin(ARM_YAW_LEAD_IN);
-  const stylusZ = ARM_PIVOT_POS[2] + ARM_EFFECTIVE_LENGTH * Math.cos(ARM_YAW_LEAD_IN);
+function buildShots(liftTime: number, endTime: number, dropYaw: number): Shot[] {
+  const stylusX = ARM_PIVOT_POS[0] + ARM_EFFECTIVE_LENGTH * Math.sin(dropYaw);
+  const stylusZ = ARM_PIVOT_POS[2] + ARM_EFFECTIVE_LENGTH * Math.cos(dropYaw);
   const music = liftTime - NEEDLE_DROP_TIME;
   return [
     { t: -INTRO_TIME, ...HERO },
@@ -281,9 +306,9 @@ function computePlatterAngle(
   return { angle: angleAtSlow + W * rampDownDur * 0.5, rpm: 0 };
 }
 
-function buildFastShots(liftTime: number, endTime: number): Shot[] {
-  const stylusX = ARM_PIVOT_POS[0] + ARM_EFFECTIVE_LENGTH * Math.sin(ARM_YAW_LEAD_IN);
-  const stylusZ = ARM_PIVOT_POS[2] + ARM_EFFECTIVE_LENGTH * Math.cos(ARM_YAW_LEAD_IN);
+function buildFastShots(liftTime: number, endTime: number, dropYaw: number): Shot[] {
+  const stylusX = ARM_PIVOT_POS[0] + ARM_EFFECTIVE_LENGTH * Math.sin(dropYaw);
+  const stylusZ = ARM_PIVOT_POS[2] + ARM_EFFECTIVE_LENGTH * Math.cos(dropYaw);
   const music = liftTime - FAST_NEEDLE_DROP_TIME;
   return [
     { t: 0, target: [stylusX - 0.14, 0.78, stylusZ - 0.12], distance: 3.4, elevation: 23, azimuth: -24, fov: 28 },
@@ -310,6 +335,7 @@ export function computeRigState(
   cameraMode: CameraMode = 'dynamic',
 ): RigState {
   const abs = getTimelineMarkers(cfg);
+  const { dropYaw, liftYaw } = getTrackGrooveYaws(cfg);
   const videoTime = Math.max(0, Math.min(abs.totalDuration, rawTime));
 
   if (cfg.fastIntro) {
@@ -323,24 +349,24 @@ export function computeRigState(
       abs.totalDuration - 0.15,
     );
 
-    let armYaw = ARM_YAW_LEAD_IN;
+    let armYaw = dropYaw;
     let armLift = 0;
-    const fastStartYaw = lerp(ARM_YAW_REST, ARM_YAW_LEAD_IN, 0.45);
+    const fastStartYaw = lerp(ARM_YAW_REST, dropYaw, 0.45);
     if (t < 1.1) {
-      armYaw = lerp(fastStartYaw, ARM_YAW_LEAD_IN, smootherstep(seg(t, 0, 1.1)));
+      armYaw = lerp(fastStartYaw, dropYaw, smootherstep(seg(t, 0, 1.1)));
       armLift = 0.088;
     } else if (t < FAST_NEEDLE_DROP_TIME) {
-      armYaw = ARM_YAW_LEAD_IN;
+      armYaw = dropYaw;
       armLift = 0.088 * (1 - smootherstep(seg(t, 1.1, FAST_NEEDLE_DROP_TIME)));
     } else if (t < abs.needleLiftTime) {
-      armYaw = ARM_YAW_LEAD_IN;
+      armYaw = lerp(dropYaw, liftYaw, seg(t, FAST_NEEDLE_DROP_TIME, abs.needleLiftTime));
       armLift = 0;
     } else if (t < abs.needleLiftTime + 0.45) {
-      armYaw = ARM_YAW_LEAD_IN;
+      armYaw = liftYaw;
       armLift = 0.09 * smoothstep(seg(t, abs.needleLiftTime, abs.needleLiftTime + 0.45));
     } else {
       armYaw = lerp(
-        ARM_YAW_LEAD_IN,
+        liftYaw,
         ARM_YAW_REST,
         smootherstep(seg(t, abs.needleLiftTime + 0.45, abs.totalDuration)),
       );
@@ -358,7 +384,7 @@ export function computeRigState(
 
     const camera =
       cameraMode === 'dynamic'
-        ? sampleCamera(buildFastShots(abs.needleLiftTime, abs.totalDuration), t)
+        ? sampleCamera(buildFastShots(abs.needleLiftTime, abs.totalDuration, dropYaw), t)
         : sampleCamera([{ t: 0, ...HERO }], 0);
 
     const lit = seg(t, FAST_NEEDLE_DROP_TIME + 0.08, FAST_NEEDLE_DROP_TIME + 1.63);
@@ -437,7 +463,7 @@ export function computeRigState(
     }
   }
 
-  // 4. Automatic tonearm choreography (stays locked cleanly on outer groove during playback)
+  // 4. Automatic tonearm choreography (lands directly on the active album track groove)
   let armYaw = ARM_YAW_REST;
   let armLift = 0;
 
@@ -445,18 +471,18 @@ export function computeRigState(
     armLift = 0.088 * smoothstep(seg(t, 4.15, 4.50));
   } else if (t >= 4.50 && t < 5.55) {
     armLift = 0.088;
-    armYaw = lerp(ARM_YAW_REST, ARM_YAW_LEAD_IN, smootherstep(seg(t, 4.50, 5.55)));
+    armYaw = lerp(ARM_YAW_REST, dropYaw, smootherstep(seg(t, 4.50, 5.55)));
   } else if (t >= 5.55 && t < NEEDLE_DROP_TIME) {
-    armYaw = ARM_YAW_LEAD_IN;
+    armYaw = dropYaw;
     armLift = 0.088 * (1 - smootherstep(seg(t, 5.55, NEEDLE_DROP_TIME)));
   } else if (t >= NEEDLE_DROP_TIME && t < m.needleLiftTime) {
-    armYaw = ARM_YAW_LEAD_IN;
+    armYaw = lerp(dropYaw, liftYaw, seg(t, NEEDLE_DROP_TIME, m.needleLiftTime));
     armLift = 0;
   } else if (t >= m.needleLiftTime && t < m.needleLiftTime + 0.45) {
-    armYaw = ARM_YAW_LEAD_IN;
+    armYaw = liftYaw;
     armLift = 0.09 * smoothstep(seg(t, m.needleLiftTime, m.needleLiftTime + 0.45));
   } else if (t >= m.needleLiftTime + 0.45 && t < m.needleLiftTime + 1.85) {
-    armYaw = lerp(ARM_YAW_LEAD_IN, ARM_YAW_REST, smootherstep(seg(t, m.needleLiftTime + 0.45, m.needleLiftTime + 1.85)));
+    armYaw = lerp(liftYaw, ARM_YAW_REST, smootherstep(seg(t, m.needleLiftTime + 0.45, m.needleLiftTime + 1.85)));
     armLift = 0.09;
   } else if (t >= m.needleLiftTime + 1.85 && t < m.needleLiftTime + 2.35) {
     armYaw = ARM_YAW_REST;
@@ -639,7 +665,7 @@ export function computeRigState(
   // 8. Camera
   const camera =
     cameraMode === 'dynamic'
-      ? sampleCamera(buildShots(m.needleLiftTime, m.totalDuration), t)
+      ? sampleCamera(buildShots(m.needleLiftTime, m.totalDuration, dropYaw), t)
       : sampleCamera([{ t: 0, ...HERO }], 0);
 
   // 9. Room light

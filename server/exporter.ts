@@ -8,6 +8,7 @@ import {
   downloadPreviewAudio,
   generateTurntableFoleyWav,
 } from './audio.js';
+import { downloadYoutubeAudio, YOUTUBE_VIDEO_ID_RE } from './youtube.js';
 
 interface StartPayload {
   type: 'start';
@@ -133,6 +134,16 @@ export function attachExportWebSocket(
             const localPath = join(cacheDir, safeName);
             if (safeName.startsWith('local-') && existsSync(localPath)) {
               previewPath = localPath;
+            }
+          } else if (msg.audioUrl.startsWith('/api/youtube-audio')) {
+            const parsed = new URL(msg.audioUrl, 'http://localhost');
+            const videoId = parsed.searchParams.get('v')?.trim() ?? '';
+            if (YOUTUBE_VIDEO_ID_RE.test(videoId)) {
+              try {
+                previewPath = await downloadYoutubeAudio(videoId, cacheDir);
+              } catch (err) {
+                console.warn('[export] Could not download YouTube audio, continuing with foley only:', err);
+              }
             }
           } else {
             try {

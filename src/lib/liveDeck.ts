@@ -86,6 +86,8 @@ export class LiveDeck {
 
   private playback: DeckPlayback | null = null;
   private playbackAt = 0;
+  private cueTrackIndex?: number;
+  private cueTrackCount?: number;
   private spin = 0;
   private spinSpeed = 0;
   private armYaw = ARM_YAW_REST;
@@ -119,8 +121,20 @@ export class LiveDeck {
     }
   }
 
+  /** Remembers which track inside an album to aim for before playback metadata arrives */
+  setTrackContext(trackIndex?: number, trackCount?: number): void {
+    this.cueTrackIndex = trackIndex;
+    this.cueTrackCount = trackCount;
+  }
+
   /** Realistic start sequence: button press -> platter spin-up -> tonearm swing -> needle drop + lead-in hold */
-  beginStart(): void {
+  beginStart(trackIndex?: number, trackCount?: number): void {
+    if (trackCount !== undefined) {
+      this.cueTrackIndex = trackIndex;
+      this.cueTrackCount = trackCount;
+    } else if (trackIndex !== undefined) {
+      this.cueTrackIndex = trackIndex;
+    }
     this.pressStart();
     this.starting = true;
     this.startElapsed = 0;
@@ -177,7 +191,8 @@ export class LiveDeck {
     const playing = Boolean(this.playback?.playing) || armStartActive || holdActive;
     const overRecord = (Boolean(this.playback) || armStartActive || holdActive) && this.disc === 'on' && !this.nextDisc;
     const trackProgress = this.progress();
-    const { trackIndex, trackCount } = this.playback ?? {};
+    const trackIndex = this.playback?.trackIndex ?? this.cueTrackIndex;
+    const trackCount = this.playback?.trackCount ?? this.cueTrackCount;
     const grooveProgress =
       trackCount && trackCount > 1 && trackIndex !== undefined
         ? (Math.max(0, Math.min(trackCount - 1, trackIndex)) + trackProgress) / trackCount
@@ -205,7 +220,7 @@ export class LiveDeck {
     this.armLift = approach(this.armLift, down ? 0 : LIFT, (dt * LIFT) / (down ? dropDur : liftDur));
     if (travelling) {
       if (this.armLift > LIFT * 0.8) {
-        const swingSpeed = this.starting ? Math.min(0.26, 0.09 + gap * 0.52) : Math.min(0.85, 0.06 + gap * 3.2);
+        const swingSpeed = this.starting ? Math.min(0.42, 0.10 + gap * 0.58) : Math.min(0.85, 0.06 + gap * 3.2);
         this.armYaw = approach(this.armYaw, target, dt * swingSpeed);
       }
     } else {

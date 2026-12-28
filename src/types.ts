@@ -146,6 +146,10 @@ export interface TimelineConfig {
   playDuration: number;
   fps: number;
   fastIntro?: boolean;
+  trackIndex?: number;
+  trackCount?: number;
+  audioStartOffset?: number;
+  audioDuration?: number;
 }
 
 export interface TimelineMarkers {

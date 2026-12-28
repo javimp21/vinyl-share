@@ -1,5 +1,6 @@
 // Client-side stereo turntable foley + music mixer mirroring server/audio.ts.
 // Produces normalized Float32Array stereo channels ready for WebCodecs AudioEncoder.
+import { resolveClientAudioUrl } from './audioUrl';
 
 export interface ClientMixOptions {
   audioUrl: string | null;
@@ -154,12 +155,7 @@ export async function renderMixedStereoAudio(
     return { left: outL, right: outR, sampleRate };
   }
 
-  const resolvedUrl =
-    opts.audioUrl.startsWith('/') ||
-    opts.audioUrl.startsWith('blob:') ||
-    opts.audioUrl.startsWith('data:')
-      ? opts.audioUrl
-      : `/api/audio?url=${encodeURIComponent(opts.audioUrl)}`;
+  const resolvedUrl = resolveClientAudioUrl(opts.audioUrl);
 
   const res = await fetch(resolvedUrl);
   if (!res.ok) {

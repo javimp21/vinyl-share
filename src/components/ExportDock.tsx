@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Link2, Share, X } from 'lucide-react';
+import { Check, Download, Link2, Loader2, Share, X } from 'lucide-react';
 import type { ExportProgress } from '../types';
 
 interface ExportDockProps {
   progress: ExportProgress;
   hasAudio: boolean;
+  loadingAudio?: boolean;
   onGoToVideo?: () => void;
   onCopyLink?: () => Promise<boolean>;
   onExport: () => void;
@@ -15,6 +16,7 @@ interface ExportDockProps {
 export const ExportDock: React.FC<ExportDockProps> = ({
   progress,
   hasAudio,
+  loadingAudio = false,
   onGoToVideo,
   onCopyLink,
   onExport,
@@ -65,7 +67,7 @@ export const ExportDock: React.FC<ExportDockProps> = ({
         </p>
       )}
 
-      {!hasAudio && !busy && (
+      {!hasAudio && !busy && !loadingAudio && (
         <p className="dock-note">
           Saldrá solo con sonido de aguja.{' '}
           {onGoToVideo && (
@@ -101,6 +103,11 @@ export const ExportDock: React.FC<ExportDockProps> = ({
             <X size={20} />
           </button>
         </div>
+      ) : loadingAudio ? (
+        <button type="button" className="btn btn-solid btn-big" disabled>
+          <Loader2 size={18} className="spin" aria-hidden="true" />
+          Cargando audio de YouTube…
+        </button>
       ) : (
         <button type="button" className="btn btn-solid btn-big" onClick={onExport}>
           Crear vídeo

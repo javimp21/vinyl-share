@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { resolveClientAudioUrl } from '../lib/audioUrl';
 
 interface WaveformPickerProps {
   audioUrl: string;
@@ -12,16 +13,11 @@ interface WaveformPickerProps {
 const BAR_COUNT = 96;
 const peaksCache = new Map<string, number[]>();
 
-function resolveAudioUrl(url: string): string {
-  if (url.startsWith('/') || url.startsWith('blob:') || url.startsWith('data:')) return url;
-  return `/api/audio?url=${encodeURIComponent(url)}`;
-}
-
 async function computePeaks(audioUrl: string, signal: AbortSignal): Promise<number[] | null> {
   const cached = peaksCache.get(audioUrl);
   if (cached) return cached;
 
-  const res = await fetch(resolveAudioUrl(audioUrl), { signal });
+  const res = await fetch(resolveClientAudioUrl(audioUrl), { signal });
   if (!res.ok) return null;
   const arrayBuf = await res.arrayBuffer();
   if (signal.aborted) return null;

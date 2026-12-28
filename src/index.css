@@ -591,6 +591,15 @@ a {
   color: var(--room);
 }
 
+.duration-presets {
+  margin-top: -10px;
+}
+
+.duration-presets button {
+  min-height: 36px;
+  font-size: 14px;
+}
+
 .switches {
   display: flex;
   flex-direction: column;

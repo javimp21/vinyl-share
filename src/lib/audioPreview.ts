@@ -1,5 +1,6 @@
 // Lightweight Web Audio preview engine synced to timeline playback.
 // Adds soft button click + needle drop thump + warm subtle vinyl crackle.
+import { resolveClientAudioUrl } from './audioUrl';
 
 export class LiveAudioController {
   private ctx: AudioContext | null = null;
@@ -80,12 +81,7 @@ export class LiveAudioController {
     this.releaseMusicElement();
 
     if (!previewUrl) return;
-    const proxied =
-      previewUrl.startsWith('/') ||
-      previewUrl.startsWith('data:') ||
-      previewUrl.startsWith('blob:')
-        ? previewUrl
-        : `/api/audio?url=${encodeURIComponent(previewUrl)}`;
+    const proxied = resolveClientAudioUrl(previewUrl);
 
     const el = new Audio(proxied);
     el.crossOrigin = 'anonymous';

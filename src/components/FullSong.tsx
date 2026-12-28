@@ -48,11 +48,13 @@ interface Playback {
 }
 
 interface FullSongProps {
+  trackId?: string;
   title: string;
   artist: string;
   albumName?: string;
   /** Already chosen on YouTube: nothing to search */
   chosenId?: string;
+  onVideoIdResolved?: (trackId: string, videoId: string) => void;
   queue?: TrackResult[];
   trackIndex?: number;
   trackCount?: number;
@@ -99,10 +101,12 @@ const isNativeFullscreen = () => {
 };
 
 export const FullSong: React.FC<FullSongProps> = ({
+  trackId,
   title,
   artist,
   albumName,
   chosenId,
+  onVideoIdResolved,
   queue,
   trackIndex = 0,
   trackCount = 0,
@@ -161,6 +165,20 @@ export const FullSong: React.FC<FullSongProps> = ({
   const hasPrev = hasAlbum && trackIndex > 0 && Boolean(onPrevTrack);
   const albumPosRef = useRef({ hasAlbum, trackIndex, trackCount });
   albumPosRef.current = { hasAlbum, trackIndex, trackCount };
+  const trackIdRef = useRef(trackId);
+  trackIdRef.current = trackId;
+  const onVideoIdResolvedRef = useRef(onVideoIdResolved);
+  onVideoIdResolvedRef.current = onVideoIdResolved;
+
+  useEffect(() => {
+    if (videoId && trackIdRef.current) {
+      onVideoIdResolvedRef.current?.(trackIdRef.current, videoId);
+    }
+  }, [videoId]);
+
+  useEffect(() => {
+    deck.setTrackContext(hasAlbum ? trackIndex : undefined, hasAlbum ? trackCount : undefined);
+  }, [deck, hasAlbum, trackIndex, trackCount]);
   const clean = !asking && !showVideo && !editingDisc;
   const showingVideo = showVideo && !asking && !editingDisc;
   const awaitingStartTap = clean && needsTap && !playback && !introActive;
@@ -230,9 +248,10 @@ export const FullSong: React.FC<FullSongProps> = ({
     } catch {
       // ignore
     }
-    deck.beginStart();
+    const pos = albumPosRef.current;
+    deck.beginStart(pos.hasAlbum ? pos.trackIndex : undefined, pos.hasAlbum ? pos.trackCount : undefined);
     clearIntroTimers();
-    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 6800);
+    introWatchdogRef.current = window.setTimeout(() => finishIntro(), 9500);
   }, [clearIntroTimers, deck, finishIntro]);
 
   useEffect(() => {
@@ -388,6 +407,8 @@ export const FullSong: React.FC<FullSongProps> = ({
     const cachedPick = cached ? pickSongVideo(cached, title, artist) : undefined;
 
     if (unlockedRef.current) {
+      // Ignore lagging ticks from the previous video while switching tracks
+      seekLockUntilRef.current = performance.now() + 900;
       // Keep the record spinning smoothly and never unmount the unlocked YouTube iframe
       setPlayback({ playing: true, ended: false, positionSec: 0, durationSec: 0 });
       deck.setPlayback({

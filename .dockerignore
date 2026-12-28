@@ -1,0 +1,9 @@
+node_modules
+dist
+.cache-audio
+exports
+.git
+.env
+.env.*
+ios
+scripts
