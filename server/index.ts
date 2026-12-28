@@ -96,7 +96,7 @@ function consumeYoutubeDownloadQuota(ip: string): boolean {
 
 await mkdir(EXPORTS_DIR, { recursive: true });
 await mkdir(CACHE_DIR, { recursive: true });
-const youtubeAudioAvailable = await isYtDlpAvailable();
+void isYtDlpAvailable();
 
 const app = express();
 if (IS_PROD) {
@@ -112,13 +112,13 @@ app.use(
 );
 app.use(express.json({ limit: '1mb' }));
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
   res.json({
     ok: true,
     service: 'vinyl-share-server',
     mode: IS_PROD ? 'production' : 'local',
     localExport: LOCAL_EXPORT_ENABLED,
-    youtubeAudio: youtubeAudioAvailable,
+    youtubeAudio: await isYtDlpAvailable(),
   });
 });
 
@@ -221,7 +221,7 @@ app.get('/api/youtube-audio', async (req, res) => {
     res.status(400).json({ ok: false, error: 'ID de vídeo inválido.' });
     return;
   }
-  if (!youtubeAudioAvailable) {
+  if (!(await isYtDlpAvailable())) {
     res.status(501).json({ ok: false, error: 'yt-dlp no está instalado en el servidor local.' });
     return;
   }

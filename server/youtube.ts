@@ -89,7 +89,8 @@ const YT_AUDIO_MIN_BYTES = 4096;
 const YT_AUDIO_TIMEOUT_MS = 60_000;
 const MAX_CONCURRENT_DOWNLOADS = 3;
 
-let ytDlpCheck: Promise<boolean> | null = null;
+let ytDlpReady = false;
+let ytDlpInFlight: Promise<boolean> | null = null;
 const inFlight = new Map<string, Promise<string>>();
 let activeDownloads = 0;
 const downloadWaiters: Array<() => void> = [];
@@ -156,20 +157,28 @@ export function isYoutubeAudioCached(videoId: string, cacheDir: string): boolean
 }
 
 export function isYtDlpAvailable(): Promise<boolean> {
-  if (ytDlpCheck) return ytDlpCheck;
-  ytDlpCheck = new Promise<boolean>((resolve) => {
+  if (ytDlpReady) return Promise.resolve(true);
+  if (ytDlpInFlight) return ytDlpInFlight;
+  ytDlpInFlight = new Promise<boolean>((resolve) => {
     let settled = false;
-    const finish = (ok: boolean) => {
+    let stderr = '';
+    const finish = (ok: boolean, reason?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (ok) {
+        ytDlpReady = true;
+      } else if (reason) {
+        console.warn('[yt-dlp] availability check failed:', reason);
+      }
+      ytDlpInFlight = null;
       resolve(ok);
     };
     let proc: ReturnType<typeof spawn>;
     try {
       proc = spawn('yt-dlp', ['--version'], { windowsHide: true });
-    } catch {
-      finish(false);
+    } catch (err) {
+      finish(false, err instanceof Error ? err.message : 'spawn failed');
       return;
     }
     const timer = setTimeout(() => {
@@ -178,12 +187,17 @@ export function isYtDlpAvailable(): Promise<boolean> {
       } catch {
         // ignore
       }
-      finish(false);
-    }, 4000);
-    proc.on('error', () => finish(false));
-    proc.on('close', (code) => finish(code === 0));
+      finish(false, 'timeout after 20000ms');
+    }, 20_000);
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-400);
+    });
+    proc.on('error', (err) => finish(false, err.message));
+    proc.on('close', (code) =>
+      finish(code === 0, code === 0 ? undefined : `exit code ${code}${stderr ? `: ${stderr.trim()}` : ''}`),
+    );
   });
-  return ytDlpCheck;
+  return ytDlpInFlight;
 }
 
 function formatYtDlpError(stderr: string, code: number | null): string {

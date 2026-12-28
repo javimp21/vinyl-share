@@ -9,6 +9,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/youtube-audio",
+      "destination": "/api/youtube?audio=1"
+    },
+    {
       "source": "/((?!api/|assets/|models/|apple-touch-icon\\.png|og\\.jpg).*)",
       "destination": "/index.html"
     }
